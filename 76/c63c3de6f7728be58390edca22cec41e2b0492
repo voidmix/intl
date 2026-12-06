@@ -1,0 +1,14 @@
+package.json
+  h_2f444dd408c3f2 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "56c0bb59963a8ed66f47765888bfce33aed78d62",
+  "prompts": {},
+  "humans": {
+    "h_2f444dd408c3f2": {
+      "author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
