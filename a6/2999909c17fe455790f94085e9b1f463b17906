@@ -1,0 +1,19 @@
+src/types.ts
+  s_11de7c4f641bdd::t_71a4bc8f46f0a8 30-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "a62999909c17fe455790f94085e9b1f463b17906",
+  "prompts": {},
+  "sessions": {
+    "s_11de7c4f641bdd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24bc0-c7c4-7022-a439-c16ffa13d653",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
