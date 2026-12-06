@@ -1,0 +1,48 @@
+.github/workflows/ci.yml
+  h_2f444dd408c3f2 1-27
+.github/workflows/publish.yml
+  h_2f444dd408c3f2 1-53
+README.md
+  h_2f444dd408c3f2 3,5,7,9-10,21-30,60-61,77-83,91-93,96,115-180
+package.json
+  h_2f444dd408c3f2 52-55,68
+playground/main.tsx
+  h_2f444dd408c3f2 3,8-11
+scripts/release.mjs
+  h_2f444dd408c3f2 1-35
+src/audit.ts
+  h_2f444dd408c3f2 1-256
+src/core.ts
+  h_2f444dd408c3f2 19-27,29,32-37,69-72,95-104,152-153,263-278,281-287,295-298
+src/format.ts
+  h_2f444dd408c3f2 1-7,10-42,45,79-89,137-141,145-149,152-156,159-163
+src/index.ts
+  h_2f444dd408c3f2 6,8,13-14
+src/markup.ts
+  h_2f444dd408c3f2 3,5-11,14,17,29,33,37,45,51-59
+src/react.tsx
+  h_2f444dd408c3f2 17,57-67,78,83-139,151-152,168,184-206,255,257-260,282,289-336,354-356,447,458,461-465,485,495,506-507,509-511,531,538,542,572-575,579-590,592-597
+src/server.ts
+  h_2f444dd408c3f2 39,46-47,78-80,128-202
+tests/audit.test.ts
+  h_2f444dd408c3f2 1-55
+tests/bundle-split.test.ts
+  h_2f444dd408c3f2 59,64-65,72,74,76,81,84
+tests/edge-cases.test.tsx
+  h_2f444dd408c3f2 1-175
+tests/react-ssr.test.tsx
+  h_2f444dd408c3f2 267-354
+tsdown.config.ts
+  h_2f444dd408c3f2 8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "f548ecf219e4105c9abc8db6ae25aec97165555b",
+  "prompts": {},
+  "humans": {
+    "h_2f444dd408c3f2": {
+      "author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
