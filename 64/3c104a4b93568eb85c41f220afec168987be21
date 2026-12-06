@@ -1,0 +1,86 @@
+playground/index.html
+  h_2f444dd408c3f2 1-12
+playground/messages/zh/common.ts
+  h_2f444dd408c3f2 1-20
+playground/messages/ja/common.ts
+  h_2f444dd408c3f2 1-20
+playground/messages/en/common.ts
+  h_2f444dd408c3f2 1-18
+src/react.tsx
+  h_2f444dd408c3f2 1-353,355-470
+  h_2f444dd408c3f2 354
+playground/messages/ar/settings.ts
+  h_2f444dd408c3f2 1-18
+src/core.ts
+  h_2f444dd408c3f2 1-176,178-277
+  h_2f444dd408c3f2 177
+playground/App.tsx
+  h_2f444dd408c3f2 1-109
+src/types.ts
+  h_2f444dd408c3f2 1-145
+src/markup.ts
+  h_2f444dd408c3f2 1-51
+playground/main.tsx
+  h_2f444dd408c3f2 1-27
+README.md
+  h_2f444dd408c3f2 1-10,19-69,92
+  h_2f444dd408c3f2 11-18,70-91
+LICENSE
+  h_2f444dd408c3f2 1-21
+tsdown.config.ts
+  h_2f444dd408c3f2 1-17
+tsconfig.test.json
+  h_2f444dd408c3f2 1-7
+.gitignore
+  h_2f444dd408c3f2 1-5
+bun.lock
+  h_2f444dd408c3f2 1-239
+src/format.ts
+  h_2f444dd408c3f2 1-106
+playground/messages/ja/settings.ts
+  h_2f444dd408c3f2 1-13
+playground/messages/ar/common.ts
+  h_2f444dd408c3f2 1-24
+package.json
+  h_2f444dd408c3f2 1-6,9-10,17,30-36,39-63,65-87
+  h_2f444dd408c3f2 7-8,11-16,18-29,37-38,64
+tests/multilang.test.ts
+  h_2f444dd408c3f2 1-245
+playground/messages/ru/common.ts
+  h_2f444dd408c3f2 1-23
+tests/react-ssr.test.tsx
+  h_2f444dd408c3f2 1-268
+playground/messages/ru/settings.ts
+  h_2f444dd408c3f2 1-16
+tests/bundle-split.test.ts
+  h_2f444dd408c3f2 1-81
+src/index.ts
+  h_2f444dd408c3f2 1-15
+tsconfig.json
+  h_2f444dd408c3f2 1-16
+tests/types.test.ts
+  h_2f444dd408c3f2 1-110
+playground/i18n.ts
+  h_2f444dd408c3f2 1-27
+vite.config.ts
+  h_2f444dd408c3f2 1-11
+src/locale-utils.ts
+  h_2f444dd408c3f2 1-62
+playground/messages/zh/settings.ts
+  h_2f444dd408c3f2 1-13
+src/server.ts
+  h_2f444dd408c3f2 1-189
+playground/messages/en/settings.ts
+  h_2f444dd408c3f2 1-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "643c104a4b93568eb85c41f220afec168987be21",
+  "prompts": {},
+  "humans": {
+    "h_2f444dd408c3f2": {
+      "author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
