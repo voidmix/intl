@@ -1,0 +1,47 @@
+.gitignore
+  s_11de7c4f641bdd::t_f996af0d63b79f 4-6,9-10
+examples/react/tsconfig.json
+  s_11de7c4f641bdd::t_d37d7ecb8331a9 1-15
+examples/tanstack-start/README.md
+  s_11de7c4f641bdd::t_d952647a6dcbe8 1-22
+examples/tanstack-start/package.json
+  s_11de7c4f641bdd::t_2f7d80b23d58f5 1-26
+examples/tanstack-start/src/i18n.test.ts
+  s_11de7c4f641bdd::t_fd21affee6bc45 1-7
+examples/tanstack-start/src/messages/ar/common.ts
+  s_11de7c4f641bdd::t_2e86659c3ed5bc 1-23
+examples/tanstack-start/src/messages/en/common.ts
+  s_11de7c4f641bdd::t_5f36579fd332fe 1-21
+examples/tanstack-start/src/messages/ja/common.ts
+  s_11de7c4f641bdd::t_ebbc75d0c86184 1-23
+examples/tanstack-start/src/messages/zh/common.ts
+  s_11de7c4f641bdd::t_26c1c92e3b5f49 1-23
+examples/tanstack-start/src/routes/$lang.about.tsx
+  s_11de7c4f641bdd::t_d92565b1b0f3f0 1-46
+examples/tanstack-start/src/routes/__root.tsx
+  s_11de7c4f641bdd::t_f41b75ef26c156 1-94
+examples/tanstack-start/src/routes/index.tsx
+  s_11de7c4f641bdd::t_5d6d8a97bda47d 1-38
+examples/tanstack-start/src/routes/settings.tsx
+  s_11de7c4f641bdd::t_ade2391de39bce 1-40
+examples/tanstack-start/tsconfig.json
+  s_11de7c4f641bdd::t_b68f64bc46c675 1-15
+examples/tanstack-start/vite.config.ts
+  s_11de7c4f641bdd::t_7f9613583e4f02 1-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "4b68d9e4bd3b322bf2c721d52f382ec6f62f1203",
+  "prompts": {},
+  "sessions": {
+    "s_11de7c4f641bdd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24bc0-c7c4-7022-a439-c16ffa13d653",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
