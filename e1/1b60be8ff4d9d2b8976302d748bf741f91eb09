@@ -1,0 +1,197 @@
+tests/edge-cases.test.tsx
+  h_2f444dd408c3f2 1-89,200-285
+  h_2f444dd408c3f2 90-199
+examples/react/src/messages/ar/common.ts
+  h_2f444dd408c3f2 1-17
+tsconfig.test.json
+  h_2f444dd408c3f2 1-7
+examples/tanstack-start/src/messages/ja/settings.ts
+  h_2f444dd408c3f2 1-9
+examples/tanstack-start/src/routes/settings.tsx
+  s_11de7c4f641bdd::t_ade2391de39bce 1-40
+examples/tanstack-start/src/messages/ar/settings.ts
+  h_2f444dd408c3f2 1-10
+tsdown.config.ts
+  h_2f444dd408c3f2 1-18
+examples/tanstack-start/src/messages/ja/common.ts
+  s_11de7c4f641bdd::t_ebbc75d0c86184 1-23
+LICENSE
+  h_2f444dd408c3f2 1-21
+playground/i18n.ts
+  h_2f444dd408c3f2 1-27
+examples/tanstack-start/vite.config.ts
+  s_11de7c4f641bdd::t_7f9613583e4f02 1-7
+examples/react/src/messages/en/common.ts
+  h_2f444dd408c3f2 1-14
+examples/react/vite.config.ts
+  h_2f444dd408c3f2 1-6
+examples/tanstack-start/package.json
+  s_11de7c4f641bdd::t_2f7d80b23d58f5 1-26
+playground/messages/zh/common.ts
+  h_2f444dd408c3f2 1-19
+examples/tanstack-start/src/i18n.ts
+  h_2f444dd408c3f2 1-7,10-29
+  h_2f444dd408c3f2 8-9
+tsconfig.json
+  h_2f444dd408c3f2 1-16
+examples/tanstack-start/src/messages/ar/common.ts
+  s_11de7c4f641bdd::t_2e86659c3ed5bc 1-23
+playground/messages/en/settings.ts
+  h_2f444dd408c3f2 1-9
+tests/react-ssr.test.tsx
+  h_2f444dd408c3f2 1-97,172-339,341-430
+  h_2f444dd408c3f2 98-171,340
+.gitignore
+  h_2f444dd408c3f2 1-3,7-8
+  s_11de7c4f641bdd::t_f996af0d63b79f 4-6,9-10
+examples/react/src/messages/ar/settings.ts
+  h_2f444dd408c3f2 1-10
+src/markup.ts
+  h_2f444dd408c3f2 1-71
+examples/react/index.html
+  h_2f444dd408c3f2 1-12
+playground/messages/ar/common.ts
+  h_2f444dd408c3f2 1-20
+playground/messages/ja/common.ts
+  h_2f444dd408c3f2 1-20
+src/types.ts
+  s_11de7c4f641bdd::t_71a4bc8f46f0a8 30-47
+  h_2f444dd408c3f2 1-2,4-29,48-49,52-53,55-56,58-62,64,68-74,76-143
+  s_11de7c4f641bdd::t_c4e326b8e3f46a 3,50-51,54,57,63,65-67,75
+playground/index.html
+  h_2f444dd408c3f2 1-12
+examples/tanstack-start/src/i18n.test.ts
+  s_11de7c4f641bdd::t_fd21affee6bc45 1-7
+examples/react/README.md
+  h_2f444dd408c3f2 1-20
+.github/workflows/publish.yml
+  h_2f444dd408c3f2 1-53
+bun.lock
+  h_2f444dd408c3f2 1-6,11-32,39-76,79-173,177-253
+  s_11de7c4f641bdd::t_5f66a8ba58fdd5 7-10,33-38,77-78,175-176
+  s_11de7c4f641bdd::t_bf4f1c71e48396 174
+playground/main.tsx
+  h_2f444dd408c3f2 1-29
+examples/react/tsconfig.json
+  s_11de7c4f641bdd::t_d37d7ecb8331a9 1-15
+.github/workflows/ci.yml
+  h_2f444dd408c3f2 1-27
+examples/react/src/i18n.ts
+  h_2f444dd408c3f2 1-25
+tests/multilang.test.ts
+  h_2f444dd408c3f2 1-91,145-299
+  h_2f444dd408c3f2 92-144
+src/core.ts
+  h_2f444dd408c3f2 1-4,6-14,16-45,53-59,65-73,78-88,93-102,104,115-122,134-143,149-195,199-200,202-223,230-299,308-322,325-343,353,355-365,367-369,372,374-387,392-395,397-406
+  h_2f444dd408c3f2 5,15,46-52,60-64,74-77,89-92,103,105-114,123-133,144-148,196-198,201,224-229,300-307,323-324,344-352,354,366,370-371,373,388-391,396
+playground/messages/en/common.ts
+  h_2f444dd408c3f2 1-17
+src/server.ts
+  h_2f444dd408c3f2 1-125,128-268
+  h_2f444dd408c3f2 126-127
+examples/tanstack-start/src/messages/zh/common.ts
+  s_11de7c4f641bdd::t_26c1c92e3b5f49 1-23
+playground/messages/ar/settings.ts
+  h_2f444dd408c3f2 1-13
+playground/messages/zh/settings.ts
+  h_2f444dd408c3f2 1-12
+examples/tanstack-start/src/messages/en/settings.ts
+  h_2f444dd408c3f2 1-6
+examples/tanstack-start/src/messages/zh/settings.ts
+  h_2f444dd408c3f2 1-9
+playground/messages/ru/common.ts
+  h_2f444dd408c3f2 1-20
+scripts/release.mjs
+  h_2f444dd408c3f2 1-35
+examples/react/src/messages/ja/settings.ts
+  h_2f444dd408c3f2 1-9
+src/audit.ts
+  h_2f444dd408c3f2 2,4-7,9-10,12,14-30,58-59,61-70,87-89,119-122,135-138,142,146-161,166-169,172,175-184,188-197,200-203,206-209,216-220,230-232,236-240,242-245,248-252,254-256,260-264,266-294,297-305,309-315
+  h_2f444dd408c3f2 1,3,8,11,13,31-57,60,71-86,90-118,123-134,139-141,143-145,162-165,170-171,173-174,185-187,198-199,204-205,210-215,221-229,233-235,241,246-247,253,257-259,265,295-296,306-308
+examples/react/package.json
+  h_2f444dd408c3f2 1-25
+vite.config.ts
+  h_2f444dd408c3f2 1-11
+examples/react/src/messages/ja/common.ts
+  h_2f444dd408c3f2 1-17
+examples/react/src/App.tsx
+  h_2f444dd408c3f2 1-115
+src/format.ts
+  h_2f444dd408c3f2 1-4,8-10,13-18,20-42,48-54,57,86-108,111-113,115,117-120,122-125,127-131,140-148,153,156-158,163-194,199,201-220
+  h_2f444dd408c3f2 5-7,11-12,19,43-47,55-56,58-85,109-110,114,116,121,126,132-139,149-152,154-155,159-162,195-198,200
+examples/react/src/messages/zh/settings.ts
+  h_2f444dd408c3f2 1-9
+examples/react/src/messages/en/settings.ts
+  h_2f444dd408c3f2 1-6
+examples/tanstack-start/tsconfig.json
+  s_11de7c4f641bdd::t_b68f64bc46c675 1-15
+examples/react/src/main.tsx
+  h_2f444dd408c3f2 1-29
+examples/tanstack-start/src/router.tsx
+  h_2f444dd408c3f2 1-16
+playground/messages/ru/settings.ts
+  h_2f444dd408c3f2 1-13
+README.md
+  h_2f444dd408c3f2 1-7,9-24,26,28,31-74,76-109,112,114-119,121-132
+  h_2f444dd408c3f2 8,25,27,29-30,75,110-111,113,120
+examples/tanstack-start/src/locale.ts
+  h_2f444dd408c3f2 1-41
+src/react.tsx
+  h_2f444dd408c3f2 1-12,14,16-26,28-30,32-71,78-79,86-95,97,105-107,109,111-112,115-156,163-176,178-213,218-252,258-278,280-302,317-341,346,349,366,371-373,388,391-506,508-514,516-582,584-604,606-620,625-638,650-665,675-677,679-686,688-718
+  h_2f444dd408c3f2 13,15,27,31,72-77,80-85,96,98-104,108,110,113-114,157-162,177,214-217,253-257,279,303-316,342-345,347-348,350-365,367-370,374-387,389-390,507,515,583,605,621-624,639-649,666-674,678,687
+examples/react/src/i18n.test.ts
+  h_2f444dd408c3f2 1-7
+examples/tanstack-start/src/routes/__root.tsx
+  s_11de7c4f641bdd::t_f41b75ef26c156 1-94
+tests/audit.test.ts
+  h_2f444dd408c3f2 1-5,8-11,13-15,17-22,24-25,27-30,37-48,50-51,53-58
+  h_2f444dd408c3f2 6-7,12,16,23,26,31-36,49,52
+examples/react/src/messages/zh/common.ts
+  h_2f444dd408c3f2 1-17
+examples/tanstack-start/src/messages/en/common.ts
+  s_11de7c4f641bdd::t_5f36579fd332fe 1-21
+package.json
+  h_2f444dd408c3f2 1-90,95-96
+  h_2f444dd408c3f2 91-94
+src/locale-utils.ts
+  h_2f444dd408c3f2 1-62
+playground/messages/ja/settings.ts
+  h_2f444dd408c3f2 1-12
+playground/App.tsx
+  h_2f444dd408c3f2 1-27,29-85,89-113
+  h_2f444dd408c3f2 28,86-88
+tests/bundle-split.test.ts
+  h_2f444dd408c3f2 1-86
+src/index.ts
+  h_2f444dd408c3f2 1-19
+tests/types.test.ts
+  h_2f444dd408c3f2 1-4,6-36,38-55,57-73,75-76,81-91,94,97-107,114-129,139-141
+  h_2f444dd408c3f2 5,37,56,74,77-80,92-93,95-96,108-113,130-138
+examples/tanstack-start/README.md
+  s_11de7c4f641bdd::t_d952647a6dcbe8 1-22
+examples/tanstack-start/src/routes/index.tsx
+  s_11de7c4f641bdd::t_5d6d8a97bda47d 1-38
+examples/tanstack-start/src/routes/$lang.about.tsx
+  s_11de7c4f641bdd::t_d92565b1b0f3f0 1-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "0a724f0daf9ba158e525d58021eaa72bf42e8dd7",
+  "prompts": {},
+  "humans": {
+    "h_2f444dd408c3f2": {
+      "author": "heixing <heixing@xiaohongshu.com>"
+    }
+  },
+  "sessions": {
+    "s_11de7c4f641bdd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24bc0-c7c4-7022-a439-c16ffa13d653",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
