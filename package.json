@@ -1,6 +1,6 @@
 {
   "name": "@voidmix/intl",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-compile, ICU MessageFormat powered, type-safe, lazy-loaded i18n for React, TanStack Start, Desktop, and Mobile — full ICU type inference, route namespaces, RTL, SSR negotiation, and AST audit.",
   "license": "MIT",
   "author": "Zack <heyloyep@gmail.com> (https://github.com/loyep)",
