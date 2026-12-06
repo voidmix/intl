@@ -1,0 +1,19 @@
+bun.lock
+  s_11de7c4f641bdd::t_5f66a8ba58fdd5 7-10,33-38,77-78,175-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "543451f2676fb1c33e15b44750aeff610eee4fb4",
+  "prompts": {},
+  "sessions": {
+    "s_11de7c4f641bdd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24bc0-c7c4-7022-a439-c16ffa13d653",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
