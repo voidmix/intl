@@ -1,0 +1,82 @@
+.gitignore
+  h_2f444dd408c3f2 1-5
+LICENSE
+  h_2f444dd408c3f2 1-21
+README.md
+  h_2f444dd408c3f2 1-62
+bun.lock
+  h_2f444dd408c3f2 1-239
+package.json
+  h_2f444dd408c3f2 1-61
+playground/App.tsx
+  h_2f444dd408c3f2 1-109
+playground/i18n.ts
+  h_2f444dd408c3f2 1-27
+playground/index.html
+  h_2f444dd408c3f2 1-12
+playground/main.tsx
+  h_2f444dd408c3f2 1-27
+playground/messages/ar/common.ts
+  h_2f444dd408c3f2 1-24
+playground/messages/ar/settings.ts
+  h_2f444dd408c3f2 1-18
+playground/messages/en/common.ts
+  h_2f444dd408c3f2 1-18
+playground/messages/en/settings.ts
+  h_2f444dd408c3f2 1-11
+playground/messages/ja/common.ts
+  h_2f444dd408c3f2 1-20
+playground/messages/ja/settings.ts
+  h_2f444dd408c3f2 1-13
+playground/messages/ru/common.ts
+  h_2f444dd408c3f2 1-23
+playground/messages/ru/settings.ts
+  h_2f444dd408c3f2 1-16
+playground/messages/zh/common.ts
+  h_2f444dd408c3f2 1-20
+playground/messages/zh/settings.ts
+  h_2f444dd408c3f2 1-13
+src/core.ts
+  h_2f444dd408c3f2 1-275
+src/format.ts
+  h_2f444dd408c3f2 1-106
+src/index.ts
+  h_2f444dd408c3f2 1-15
+src/locale-utils.ts
+  h_2f444dd408c3f2 1-62
+src/markup.ts
+  h_2f444dd408c3f2 1-51
+src/react.tsx
+  h_2f444dd408c3f2 1-468
+src/server.ts
+  h_2f444dd408c3f2 1-189
+src/types.ts
+  h_2f444dd408c3f2 1-145
+tests/bundle-split.test.ts
+  h_2f444dd408c3f2 1-81
+tests/multilang.test.ts
+  h_2f444dd408c3f2 1-245
+tests/react-ssr.test.tsx
+  h_2f444dd408c3f2 1-268
+tests/types.test.ts
+  h_2f444dd408c3f2 1-110
+tsconfig.json
+  h_2f444dd408c3f2 1-16
+tsconfig.test.json
+  h_2f444dd408c3f2 1-7
+tsdown.config.ts
+  h_2f444dd408c3f2 1-17
+vite.config.ts
+  h_2f444dd408c3f2 1-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "80974ea6422164ec14ec853a33d6051c62e489bb",
+  "prompts": {},
+  "humans": {
+    "h_2f444dd408c3f2": {
+      "author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
