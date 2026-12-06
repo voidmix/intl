@@ -1,0 +1,34 @@
+README.md
+  h_2f444dd408c3f2 24-27
+src/audit.ts
+  h_2f444dd408c3f2 294-446
+src/core.ts
+  h_2f444dd408c3f2 36-45
+src/errors.ts
+  h_2f444dd408c3f2 1-126
+src/index.ts
+  h_2f444dd408c3f2 12
+src/react.tsx
+  h_2f444dd408c3f2 41-45,133,136-144,208,210-217,286-287,293-297,311,364,374-385,457,460-461,466,468,471-478
+src/server.ts
+  h_2f444dd408c3f2 203-223
+tests/audit.test.ts
+  h_2f444dd408c3f2 2,7-16
+tests/edge-cases.test.tsx
+  h_2f444dd408c3f2 17,254-279
+tests/errors.test.ts
+  h_2f444dd408c3f2 1-111
+tests/react-ssr.test.tsx
+  h_2f444dd408c3f2 429-461
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "e246942b460305e66ddfa45c1eb6cba5929e52c1",
+  "prompts": {},
+  "humans": {
+    "h_2f444dd408c3f2": {
+      "author": "heixing <heixing@xiaohongshu.com>"
+    }
+  }
+}
