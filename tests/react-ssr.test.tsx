@@ -426,5 +426,38 @@ describe("React 19 SSR & interactive multi-language switching", () => {
       });
       expect(container.querySelector('[data-testid="text"]')?.textContent).toBe("Hello");
     });
+
+    test("uses custom storageAdapter and never rolls back locale when onLocaleChange rejects", async () => {
+      const written: string[] = [];
+      const initial = await i18n.load("en", ["common"]);
+      await act(async () => {
+        root.render(
+          <I18nProvider
+            i18n={i18n}
+            initialLocale="en"
+            initialMessages={initial.messages}
+            storageAdapter={{
+              write(next) {
+                written.push(next);
+              },
+            }}
+            onLocaleChange={async () => {
+              throw new Error("remote sync failed");
+            }}
+          >
+            <DemoPage />
+          </I18nProvider>,
+        );
+      });
+
+      await act(async () => {
+        (container.querySelector('[data-testid="to-zh"]') as HTMLButtonElement).click();
+        await Bun.sleep(30);
+      });
+
+      // Locale committed & persisted despite async onLocaleChange failure
+      expect(written).toEqual(["zh"]);
+      expect(container.querySelector("h1")?.textContent).toBe("欢迎回来，Zack！");
+    });
   });
 });

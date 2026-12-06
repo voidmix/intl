@@ -14,6 +14,7 @@ import {
   parseAcceptLanguage,
   parseLocaleCookie,
   resolveRequestLocale,
+  resolveRequestLocaleHint,
   stripLocaleFromPathname,
 } from "../src/server";
 
@@ -250,6 +251,32 @@ describe("server pathname, SEO hreflang, cookie & Accept-Language edge cases", (
     );
     expect(relativeRes.locale).toBe("ja");
     expect(relativeRes.source).toBe("header");
+
+    // resolveRequestLocaleHint returns undefined when request provides no supported locale
+    expect(
+      resolveRequestLocaleHint(new Headers({ "accept-language": "de-DE,fr;q=0.8" }), { locales }),
+    ).toBeUndefined();
+    expect(
+      resolveRequestLocaleHint(new Headers({ cookie: "locale=zh" }), { locales }),
+    ).toBe("zh");
+    expect(
+      resolveRequestLocaleHint(new Headers({ "accept-language": "ar-SA,ar;q=0.9" }), { locales }),
+    ).toBe("ar");
+  });
+
+  test("detectClientLocale supports custom storageAdapter (React Native / SecureStore)", () => {
+    const i18n = createI18n({
+      locales,
+      defaultLocale: "en",
+      messages: { en: { a: "a" }, zh: { a: "a" }, ja: { a: "a" }, ar: { a: "a" } },
+    });
+    const customStored = detectClientLocale(i18n, {
+      storageAdapter: {
+        read: () => "ja-JP",
+        write() {},
+      },
+    });
+    expect(customStored).toBe("ja");
   });
 
   test("detectClientLocale prioritizes localStorage -> cookie -> navigator.languages -> default", async () => {

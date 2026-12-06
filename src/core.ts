@@ -33,6 +33,16 @@ export {
   type FormatOptions,
   type IntlFormatters,
 } from "./format";
+export {
+  readErrorCode,
+  readErrorDetails,
+  translateErrorCode,
+  translateKnownErrorCode,
+  type ErrorCodeMap,
+  type ErrorTranslator,
+  type LocalizedErrorDetails,
+  type SafeErrorValues,
+} from "./errors";
 export { getDirection, matchLocale } from "./locale-utils";
 export { parseMarkup, parseMarkupDetailed, stripMarkup, type ParseMarkupResult } from "./markup";
 export type * from "./types";

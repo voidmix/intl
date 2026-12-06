@@ -1,9 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { assertCatalogsMatch, auditCatalogs } from "../src/audit";
+import { assertCatalogsMatch, assertMessageCatalogParity, auditCatalogs } from "../src/audit";
 import { createI18n } from "../src/core";
 import { i18n as playgroundI18n } from "../playground/i18n";
 
 describe("ICU AST catalog parity audit (CI helper)", () => {
+  test("assertMessageCatalogParity compares two plain catalog objects directly", () => {
+    const en = { greeting: "Hi {name}", nested: { count: "{n, plural, one {#} other {#}}" } };
+    const zh = { greeting: "你好 {name}", nested: { count: "{n, number}" } };
+    expect(() => assertMessageCatalogParity(en, zh, "en", "zh")).not.toThrow();
+
+    const brokenZh = { greeting: "你好 {user}", nested: { count: "{n, date}" } };
+    expect(() => assertMessageCatalogParity(en, brokenZh, "en", "zh")).toThrow(
+      /message catalog mismatch/,
+    );
+  });
   test("passes on the real 5-language x 2-namespace ICU playground catalogs", async () => {
     const report = await assertCatalogsMatch(playgroundI18n);
     expect(report.ok).toBe(true);

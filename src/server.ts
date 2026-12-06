@@ -200,6 +200,27 @@ export function getAlternateLinks<Locale extends string>(
   return links;
 }
 
+/**
+ * Returns a locale ONLY when explicitly indicated by the request (`Cookie` or `Accept-Language`).
+ * Returns `undefined` when no hint matches, making it ideal for optional per-request signals
+ * (such as email/notification locale where falling back to `defaultLocale` would override a user's DB preference).
+ */
+export function resolveRequestLocaleHint<Locale extends string>(
+  headers: Headers,
+  options: {
+    readonly locales: readonly Locale[];
+    readonly storageKey?: string;
+  },
+): Locale | undefined {
+  const cookieLocale = parseLocaleCookie(headers.get("cookie"), {
+    locales: options.locales,
+    storageKey: options.storageKey,
+  });
+  if (cookieLocale) return cookieLocale;
+
+  return parseAcceptLanguage(headers.get("accept-language"), options.locales);
+}
+
 export function resolveRequestLocale<Locale extends string>(
   request: Request | { readonly url: string; readonly headers: Headers },
   options: ResolveRequestLocaleOptions<Locale>,

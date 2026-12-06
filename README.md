@@ -21,10 +21,10 @@ npm install @voidmix/intl
 
 | Import | Environment | What's inside |
 |---|---|---|
-| `@voidmix/intl` | React (Web / Desktop / Mobile) | `I18nProvider`, `NamespaceProvider`, `createReactI18n`, `detectClientLocale`, `renderMarkup`, plus core & server helpers |
-| `@voidmix/intl/core` | Platform-agnostic (Zero React, Zero DOM) | `createI18n`, `formatMessage`, `formatRichMessage`, `createIntlFormatters`, `parseMarkup`, `stripMarkup`, TS types |
-| `@voidmix/intl/server` | Server / Edge / Workers (Zero React, Zero DOM) | `resolveRequestLocale`, `parseAcceptLanguage`, `parseLocaleCookie`, `serializeLocaleCookie`, `stripLocaleFromPathname`, `localizePathname`, `getAlternateLinks`, `getHtmlLocaleProps` |
-| `@voidmix/intl/audit` | Tests / CI | `auditCatalogs`, `assertCatalogsMatch` (ICU AST validation for syntax, keys, arg names/types, and rich tags) |
+| `@voidmix/intl` | React (Web / Desktop / Mobile) | `I18nProvider`, `NamespaceProvider`, `createReactI18n`, `detectClientLocale`, `renderMarkup`, pluggable `LocaleStorageAdapter`, plus core & server helpers |
+| `@voidmix/intl/core` | Platform-agnostic (Zero React, Zero DOM) | `createI18n`, `formatMessage`, `formatRichMessage`, `createIntlFormatters`, `readErrorDetails`, `translateErrorCode`, `translateKnownErrorCode`, `parseMarkup`, `stripMarkup`, TS types |
+| `@voidmix/intl/server` | Server / Edge / Workers (Zero React, Zero DOM) | `resolveRequestLocale`, `resolveRequestLocaleHint`, `parseAcceptLanguage`, `parseLocaleCookie`, `serializeLocaleCookie`, `stripLocaleFromPathname`, `localizePathname`, `getAlternateLinks`, `getHtmlLocaleProps` |
+| `@voidmix/intl/audit` | Tests / CI | `auditCatalogs`, `assertCatalogsMatch`, `compareMessageCatalogs`, `assertMessageCatalogParity` (ICU AST validation for syntax, keys, arg names/types, and rich tags) |
 
 ## 1. Define ICU Messages (Zero Compile)
 

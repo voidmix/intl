@@ -292,6 +292,159 @@ export async function auditCatalogs<
 }
 
 /**
+ * Compares two plain catalog trees directly using the real FormatJS ICU MessageFormat AST
+ * without needing to construct an `I18nInstance`.
+ */
+export function compareMessageCatalogs(
+  baseTree: MessageTree,
+  targetTree: MessageTree,
+  baseLocale = "en",
+  targetLocale = "target",
+  namespace = "default",
+): CatalogAuditIssue[] {
+  const issues: CatalogAuditIssue[] = [];
+  const baseFlat = flattenCatalog(baseTree);
+  const targetFlat = flattenCatalog(targetTree);
+  const baseSignatures = new Map<string, ParsedMessageSignature>();
+
+  for (const [key, baseTemplate] of baseFlat) {
+    const parsed = inspectIcuMessage(baseLocale, baseTemplate);
+    if (!parsed.ok) {
+      issues.push({
+        locale: baseLocale,
+        namespace,
+        key,
+        kind: "invalid_icu",
+        detail: `Invalid ICU message syntax in base locale "${baseLocale}": ${parsed.error}`,
+      });
+    } else {
+      baseSignatures.set(key, parsed.sig);
+    }
+  }
+
+  for (const [key] of baseFlat) {
+    const targetTemplate = targetFlat.get(key);
+    if (targetTemplate === undefined) {
+      issues.push({
+        locale: targetLocale,
+        namespace,
+        key,
+        kind: "missing_key",
+        detail: `Missing key "${key}" in locale "${targetLocale}"`,
+      });
+      continue;
+    }
+
+    const parsedTarget = inspectIcuMessage(targetLocale, targetTemplate);
+    if (!parsedTarget.ok) {
+      issues.push({
+        locale: targetLocale,
+        namespace,
+        key,
+        kind: "invalid_icu",
+        detail: `Invalid ICU message syntax in "${key}": ${parsedTarget.error}`,
+      });
+      continue;
+    }
+
+    const baseSig = baseSignatures.get(key);
+    if (!baseSig) continue;
+
+    for (const [param, baseKind] of baseSig.params) {
+      const targetKind = parsedTarget.sig.params.get(param);
+      if (!targetKind) {
+        issues.push({
+          locale: targetLocale,
+          namespace,
+          key,
+          kind: "missing_param",
+          detail: `Missing ICU argument "{${param}}" in "${key}"`,
+        });
+      } else if (!isCompatibleParamKind(baseKind, targetKind)) {
+        issues.push({
+          locale: targetLocale,
+          namespace,
+          key,
+          kind: "param_type_mismatch",
+          detail: `Argument "{${param}}" has type "${targetKind}" in "${targetLocale}", expected "${baseKind}"`,
+        });
+      }
+    }
+
+    for (const param of parsedTarget.sig.params.keys()) {
+      if (!baseSig.params.has(param)) {
+        issues.push({
+          locale: targetLocale,
+          namespace,
+          key,
+          kind: "extra_param",
+          detail: `Unexpected ICU argument "{${param}}" not in base locale "${baseLocale}"`,
+        });
+      }
+    }
+
+    for (const tag of baseSig.tags) {
+      if (!parsedTarget.sig.tags.has(tag)) {
+        issues.push({
+          locale: targetLocale,
+          namespace,
+          key,
+          kind: "missing_tag",
+          detail: `Missing rich tag "<${tag}>" in "${key}"`,
+        });
+      }
+    }
+
+    for (const tag of parsedTarget.sig.tags) {
+      if (!baseSig.tags.has(tag)) {
+        issues.push({
+          locale: targetLocale,
+          namespace,
+          key,
+          kind: "extra_tag",
+          detail: `Unexpected rich tag "<${tag}>" not in base locale "${baseLocale}"`,
+        });
+      }
+    }
+  }
+
+  for (const key of targetFlat.keys()) {
+    if (!baseFlat.has(key)) {
+      issues.push({
+        locale: targetLocale,
+        namespace,
+        key,
+        kind: "extra_key",
+        detail: `Extra key "${key}" not present in base locale "${baseLocale}"`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * Throws a detailed error if two plain message catalog trees diverge in keys, ICU syntax,
+ * argument names/types, or rich `<tag>` names.
+ */
+export function assertMessageCatalogParity(
+  baseTree: MessageTree,
+  targetTree: MessageTree,
+  baseLocale = "en",
+  targetLocale = "target",
+): void {
+  const issues = compareMessageCatalogs(baseTree, targetTree, baseLocale, targetLocale);
+  if (issues.length > 0) {
+    const formatted = issues
+      .map((issue) => `- [${issue.locale}] ${issue.key} (${issue.kind}): ${issue.detail}`)
+      .join("\n");
+    throw new Error(
+      `@voidmix/intl: message catalog mismatch (${issues.length} issue(s)):\n${formatted}`,
+    );
+  }
+}
+
+/**
  * Throws a detailed error if any locale catalog has invalid ICU syntax, missing/extra keys,
  * mismatched `{param}` names or types, or mismatched `<tag>` names.
  * Designed for a single-line CI test in consuming applications.

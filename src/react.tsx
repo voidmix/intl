@@ -38,6 +38,11 @@ import type {
 
 export type LocaleStorageMode = "cookie" | "localStorage" | "both" | "none";
 
+export interface LocaleStorageAdapter {
+  read?(): string | null | undefined;
+  write(locale: string): void;
+}
+
 export interface RichTranslator<Catalog extends MessageTree> extends Translator<Catalog> {
   rich<K extends MessageKey<Catalog>>(
     key: K,
@@ -125,8 +130,18 @@ export function detectClientLocale<
   options: {
     storageKey?: string;
     storage?: LocaleStorageMode;
+    storageAdapter?: LocaleStorageAdapter;
   } = {},
 ): Locale {
+  if (options.storageAdapter?.read) {
+    try {
+      const matched = i18n.matchLocale(options.storageAdapter.read());
+      if (matched) return matched;
+    } catch {
+      // Ignore failing custom storage adapters.
+    }
+  }
+
   if (typeof window === "undefined") return i18n.defaultLocale;
   const storageKey = options.storageKey ?? DEFAULT_LOCALE_STORAGE_KEY;
   const storage = options.storage ?? "both";
@@ -190,7 +205,16 @@ function persistLocale(
   storage: LocaleStorageMode,
   storageKey: string,
   cookieOptions?: Omit<CookieOptions, "storageKey">,
+  storageAdapter?: LocaleStorageAdapter,
 ) {
+  if (storageAdapter) {
+    try {
+      storageAdapter.write(locale);
+    } catch {
+      // Persistence failures must not prevent or roll back a locale transition.
+    }
+    return;
+  }
   if (typeof window === "undefined" || storage === "none") return;
   if (storage === "localStorage" || storage === "both") {
     try {
@@ -259,13 +283,18 @@ export interface I18nProviderProps<
   storageKey?: string;
   /** Where to persist client locale changes. Defaults to `"both"`. */
   storage?: LocaleStorageMode;
+  /** Optional custom storage adapter (e.g. React Native SecureStore/AsyncStorage). Overrides `storage`. */
+  storageAdapter?: LocaleStorageAdapter;
   cookieOptions?: Omit<CookieOptions, "storageKey">;
   /** Sync `document.documentElement.lang` and `.dir` on client. Defaults to `true`. */
   syncDocument?: boolean;
   /** Listen to cross-tab `localStorage` changes. Defaults to `true`. */
   syncTabs?: boolean;
-  /** Optional callback fired whenever the active locale commits. */
-  onLocaleChange?: (locale: Locale) => void;
+  /**
+   * Optional callback fired after the active locale commits and persists.
+   * Failures in this callback never roll back the committed locale.
+   */
+  onLocaleChange?: (locale: Locale) => unknown;
   children: ReactNode;
 }
 
@@ -279,6 +308,7 @@ export function I18nProvider<
   timeZone,
   storageKey = DEFAULT_LOCALE_STORAGE_KEY,
   storage = "both",
+  storageAdapter,
   cookieOptions,
   syncDocument = true,
   syncTabs = true,
@@ -331,6 +361,7 @@ export function I18nProvider<
 
   // Monotonic token to prevent stale async locale switches from winning races.
   const switchSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const currentLocaleRef = useRef(state.locale);
   currentLocaleRef.current = state.locale;
 
@@ -339,6 +370,18 @@ export function I18nProvider<
 
   const cookieOptionsRef = useRef(cookieOptions);
   cookieOptionsRef.current = cookieOptions;
+
+  const storageAdapterRef = useRef(storageAdapter);
+  storageAdapterRef.current = storageAdapter;
+
+  // React 19 StrictMode replays effects in dev; re-arm on mount and cancel in-flight commits on unmount.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      switchSeqRef.current += 1;
+    };
+  }, []);
 
   const prevEffectInitialLocaleRef = useRef(initialLocale);
 
@@ -411,18 +454,27 @@ export function I18nProvider<
           : (i18n.namespaceNames.slice(0, 1) as (keyof Schemas & string)[]);
 
       setIsLoading(true);
+      let committed = false;
       try {
         const payload = await i18n.load(next, targets);
-        if (switchSeqRef.current !== seq) return;
+        if (!mountedRef.current || switchSeqRef.current !== seq) return;
+        persistLocale(next, storage, storageKey, cookieOptionsRef.current, storageAdapterRef.current);
         setState({
           locale: next,
           messages: payload.messages as Record<string, MessageTree>,
         });
-        persistLocale(next, storage, storageKey, cookieOptionsRef.current);
-        onLocaleChangeRef.current?.(next);
+        committed = true;
       } finally {
-        if (switchSeqRef.current === seq) {
+        if (mountedRef.current && switchSeqRef.current === seq) {
           setIsLoading(false);
+        }
+      }
+
+      if (committed && mountedRef.current) {
+        try {
+          await onLocaleChangeRef.current?.(next);
+        } catch {
+          // Callback failures never roll back a committed locale change.
         }
       }
     },

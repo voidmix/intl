@@ -9,6 +9,7 @@ export {
   parseAcceptLanguage,
   parseLocaleCookie,
   resolveRequestLocale,
+  resolveRequestLocaleHint,
   serializeLocaleCookie,
   stripLocaleFromPathname,
   type AlternateLink,
