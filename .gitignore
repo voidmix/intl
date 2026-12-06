@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-playground/
+.output/
+.nitro/
+.tanstack/
+.DS_Store
+*.tsbuildinfo
+examples/*/bun.lock
+examples/*/src/routeTree.gen.ts
