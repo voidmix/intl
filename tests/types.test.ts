@@ -7,59 +7,22 @@ import { settings as enSettings } from "../playground/messages/en/settings";
 describe("compile-time ICU type safety (zero-compile)", () => {
   test("validates cross-locale keys and structure via satisfies", () => {
     const validLocale = {
-      brand: "Kipivo",
-      hero: {
-        title: "Title {count}",
-        subtitle: "Sub",
-      },
-      greeting: "Hi {name}",
-      files: "{count, plural, other {# in {repo}}}",
-      roleBadge: "{role, select, admin {A} member {M} other {G}}",
-      rank: "#{place, number}",
-      tos: "<terms>T</terms> <privacy>P</privacy>",
-      literalBraces: "'{variable}' {env}",
-      switchLanguage: "Lang",
-      openSettings: "Open",
-      closeSettings: "Close",
+      ...enCommon,
+      hero: { title: "Title {count}", subtitle: "Sub" },
     } as const satisfies LocaleMessages<typeof enCommon>;
 
     expect(validLocale.brand).toBe("Kipivo");
 
     // Missing nested key must be caught by TypeScript
     const _missingKey = {
-      brand: "Kipivo",
+      ...validLocale,
       // @ts-expect-error missing `subtitle` in `hero`
-      hero: {
-        title: "Title {count}",
-      },
-      greeting: "Hi {name}",
-      files: "{count, plural, other {# in {repo}}}",
-      roleBadge: "{role, select, admin {A} member {M} other {G}}",
-      rank: "#{place, number}",
-      tos: "<terms>T</terms> <privacy>P</privacy>",
-      literalBraces: "'{variable}' {env}",
-      switchLanguage: "Lang",
-      openSettings: "Open",
-      closeSettings: "Close",
+      hero: { title: validLocale.hero.title },
     } as const satisfies LocaleMessages<typeof enCommon>;
     void _missingKey;
 
-    // Extra typo key must be caught by TypeScript
     const _extraKey = {
-      brand: "Kipivo",
-      hero: {
-        title: "Title {count}",
-        subtitle: "Sub",
-      },
-      greeting: "Hi {name}",
-      files: "{count, plural, other {# in {repo}}}",
-      roleBadge: "{role, select, admin {A} member {M} other {G}}",
-      rank: "#{place, number}",
-      tos: "<terms>T</terms> <privacy>P</privacy>",
-      literalBraces: "'{variable}' {env}",
-      switchLanguage: "Lang",
-      openSettings: "Open",
-      closeSettings: "Close",
+      ...validLocale,
       // @ts-expect-error excess key not present in base catalog
       typoKey: "oops",
     } as const satisfies LocaleMessages<typeof enCommon>;
@@ -113,10 +76,8 @@ describe("compile-time ICU type safety (zero-compile)", () => {
       ts("billing.renewsOn", { date: "2026-01-15" });
       // @ts-expect-error `brand` takes no params
       t("brand", { extra: 1 });
-    }
 
-    const react = createReactI18n(app);
-    if (false) {
+      const react = createReactI18n(app);
       const rt = react.useTranslations("common");
       // Valid rich call
       rt.rich("tos", {

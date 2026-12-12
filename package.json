@@ -1,6 +1,6 @@
 {
   "name": "@voidmix/intl",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-compile, ICU MessageFormat powered, type-safe, lazy-loaded i18n for React, TanStack Start, Desktop, and Mobile — full ICU type inference, route namespaces, RTL, SSR negotiation, and AST audit.",
   "license": "MIT",
   "author": "Zack <heyloyep@gmail.com> (https://github.com/loyep)",
@@ -62,9 +62,11 @@
     "dev": "vite",
     "build": "tsdown",
     "build:playground": "vite build",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "test": "bun run build && bun run build:playground && bun test tests",
-    "check": "bun run typecheck && bun run test",
+    "check": "bun run typecheck && bun run test && bun run check:consumer",
+    "check:consumer": "tsc --ignoreConfig --strict --target es2022 --module nodenext --jsx react-jsx --types node,react --rootDir . --outDir .output scripts/consumer.tsx && node .output/scripts/consumer.js",
+    "bench": "bun scripts/bench.ts",
     "release": "node scripts/release.mjs",
     "prepack": "bun run build"
   },

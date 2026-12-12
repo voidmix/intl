@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { gzipSync } from "node:zlib";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const rootDir = join(import.meta.dir, "..");
@@ -10,15 +11,10 @@ describe("production Vite chunk splitting & bundle size verification", () => {
   test("splits all 5 languages x 2 namespaces into separate lazy chunks with zero leakage into entry", async () => {
     const jsFiles = Array.from(new Bun.Glob("*.js").scanSync(playgroundAssetsDir)).sort();
     const chunks = await Promise.all(
-      jsFiles.map(async (file) => {
-        const source = await Bun.file(join(playgroundAssetsDir, file)).text();
-        return {
-          file,
-          source,
-          bytes: Buffer.byteLength(source, "utf8"),
-          gzipBytes: gzipSync(source).byteLength,
-        };
-      }),
+      jsFiles.map(async (file) => ({
+        file,
+        source: await Bun.file(join(playgroundAssetsDir, file)).text(),
+      })),
     );
 
     const entryChunk = chunks.find((c) => c.file.startsWith("index-"));
@@ -26,54 +22,64 @@ describe("production Vite chunk splitting & bundle size verification", () => {
 
     // Unique marker string from each of the 10 (locale, namespace) catalogs
     const markers = [
-      { id: "en:common", text: "zero-compile languages" },
-      { id: "zh:common", text: "零编译支持" },
-      { id: "ja:common", text: "コンパイル不要で" },
-      { id: "ru:common", text: "без компиляции" },
-      { id: "ar:common", text: "بدون خطوة ترجمة" },
-      { id: "en:settings", text: "Workspace Settings" },
-      { id: "zh:settings", text: "工作区设置" },
-      { id: "ja:settings", text: "ワークスペース設定" },
-      { id: "ru:settings", text: "Настройки рабочего пространства" },
-      { id: "ar:settings", text: "إعدادات مساحة العمل" },
+      "zero-compile languages",
+      "零编译支持",
+      "コンパイル不要で",
+      "без компиляции",
+      "بدون خطوة ترجمة",
+      "Workspace Settings",
+      "工作区设置",
+      "ワークスペース設定",
+      "Настройки рабочего пространства",
+      "إعدادات مساحة العمل",
     ] as const;
 
-    // 1. Entry chunk MUST contain ZERO translated strings from any language or namespace!
+    const uniqueChunkFiles = new Set<string>();
     for (const marker of markers) {
-      expect(entryChunk!.source).not.toContain(marker.text);
-    }
-
-    // 2. Each (locale, namespace) marker MUST live in its own distinct lazy chunk (10 distinct chunks!)
-    const chunkFilesByMarker = new Map<string, string>();
-    for (const marker of markers) {
-      const owners = chunks.filter((c) => c.source.includes(marker.text));
+      expect(entryChunk!.source).not.toContain(marker);
+      const owners = chunks.filter((c) => c.source.includes(marker));
       expect(owners.length).toBe(1);
-      chunkFilesByMarker.set(marker.id, owners[0]!.file);
+      uniqueChunkFiles.add(owners[0]!.file);
     }
-
-    const uniqueChunkFiles = new Set(chunkFilesByMarker.values());
     expect(uniqueChunkFiles.size).toBe(10);
   });
 
-  test("built library dist entrypoints stay tiny and dependency-free", async () => {
-    const entries = ["index.js", "core.js", "server.js", "audit.js"] as const;
-    const sizes: Record<string, { raw: number; gzip: number }> = {};
+  test("browser consumers stay within gzip budgets including shared chunks and ICU", async () => {
+    const dir = await mkdtemp(join(rootDir, ".bundle-test-"));
+    const cases = [
+      ["core", "createI18n", 14_000],
+      ["index", "createI18n, createReactI18n", 16_000],
+      ["server", "resolveRequestLocale", 2_000],
+      ["audit", "assertCatalogsMatch", 13_000],
+    ] as const;
+    try {
+      for (const [name, imports, budget] of cases) {
+        const entry = join(dir, name + ".js");
+        const specifier = name === "index" ? "@voidmix/intl" : "@voidmix/intl/" + name;
+        await writeFile(entry, `export { ${imports} } from "${specifier}";`);
+        const result = await Bun.build({
+          entrypoints: [entry],
+          target: "browser",
+          minify: true,
+          external: ["react"],
+        });
+        expect(result.success).toBe(true);
+        expect(result.outputs).toHaveLength(1);
+        const bytes = gzipSync(await result.outputs[0]!.text()).byteLength;
+        console.log(`${specifier} (${imports}) gzip ${bytes} bytes`);
+        expect(bytes).toBeLessThan(budget);
+      }
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
 
+  test("built ESM entrypoints and declarations are available", async () => {
+    const entries = ["index.js", "core.js", "server.js", "audit.js"] as const;
     for (const file of entries) {
-      const source = await Bun.file(join(libraryDistDir, file)).text();
       const dtsPath = join(libraryDistDir, file.replace(/\.js$/, ".d.ts"));
       expect(await Bun.file(dtsPath).exists()).toBe(true);
-      sizes[file] = {
-        raw: Buffer.byteLength(source, "utf8"),
-        gzip: gzipSync(source).byteLength,
-      };
     }
-
-    // Core & server must stay ultra-lightweight
-    expect(sizes["core.js"]!.gzip).toBeLessThan(3500);
-    expect(sizes["server.js"]!.gzip).toBeLessThan(2500);
-    expect(sizes["index.js"]!.gzip).toBeLessThan(5000);
-    expect(sizes["audit.js"]!.gzip).toBeLessThan(3000);
 
     // Also verify built ESM bundles actually import and work cleanly
     const coreMod = await import(join(libraryDistDir, "core.js"));

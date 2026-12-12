@@ -58,12 +58,11 @@ describe("fallbackLocales, onMissingKey, and Intl formatters", () => {
       },
       messages: {
         en: { a: "A-en", b: "B-en", c: "C-en" } as const,
-        "zh-TW": { a: "A-tw", b: "B-tw" } as never,
-        "zh-HK": { a: "A-hk" } as never,
+        "zh-TW": { a: "A-tw", b: "B-tw" },
+        "zh-HK": { a: "A-hk" },
       },
     });
 
-    await Promise.all([regional.load("en"), regional.load("zh-TW"), regional.load("zh-HK")]);
     const hkPayload = await regional.load("zh-HK");
     const t = regional.createTranslator("zh-HK", "default", hkPayload.messages);
 
@@ -92,27 +91,15 @@ describe("fallbackLocales, onMissingKey, and Intl formatters", () => {
   test("applies configured timeZone consistently to ICU dates and Intl formatters (SSR hydration safety)", async () => {
     const midnightBoundary = new Date("2026-12-31T23:30:00Z");
 
-    const utcI18n = createI18n({
-      locales: ["en"] as const,
-      defaultLocale: "en",
-      timeZone: "UTC",
-      messages: {
-        en: {
-          renews: "Renews on {date, date, medium}",
-          contraction: "Don't worry, it's saved.",
-        } as const,
+    const messages = {
+      en: {
+        renews: "Renews on {date, date, medium}",
+        contraction: "Don't worry, it's saved.",
       },
-    });
-    const tokyoI18n = createI18n({
-      locales: ["en"] as const,
-      defaultLocale: "en",
-      timeZone: "Asia/Tokyo",
-      messages: {
-        en: {
-          renews: "Renews on {date, date, medium}",
-        } as const,
-      },
-    });
+    } as const;
+    const options = { locales: ["en"], defaultLocale: "en", messages } as const;
+    const utcI18n = createI18n({ ...options, timeZone: "UTC" });
+    const tokyoI18n = createI18n({ ...options, timeZone: "Asia/Tokyo" });
 
     const [utcPayload, tokyoPayload] = await Promise.all([utcI18n.load("en"), tokyoI18n.load("en")]);
     const tUtc = utcI18n.createTranslator("en", "default", utcPayload.messages);
@@ -264,12 +251,13 @@ describe("server pathname, SEO hreflang, cookie & Accept-Language edge cases", (
     ).toBe("ar");
   });
 
+  const i18n = createI18n({
+    locales,
+    defaultLocale: "en",
+    messages: { en: {}, zh: {}, ja: {}, ar: {} },
+  });
+
   test("detectClientLocale supports custom storageAdapter (React Native / SecureStore)", () => {
-    const i18n = createI18n({
-      locales,
-      defaultLocale: "en",
-      messages: { en: { a: "a" }, zh: { a: "a" }, ja: { a: "a" }, ar: { a: "a" } },
-    });
     const customStored = detectClientLocale(i18n, {
       storageAdapter: {
         read: () => "ja-JP",
@@ -280,12 +268,6 @@ describe("server pathname, SEO hreflang, cookie & Accept-Language edge cases", (
   });
 
   test("detectClientLocale prioritizes localStorage -> cookie -> navigator.languages -> default", async () => {
-    const i18n = createI18n({
-      locales,
-      defaultLocale: "en",
-      messages: { en: { a: "a" }, zh: { a: "a" }, ja: { a: "a" }, ar: { a: "a" } },
-    });
-
     // SSR safe when window is undefined
     expect(detectClientLocale(i18n)).toBe("en");
 

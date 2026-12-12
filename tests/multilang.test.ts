@@ -153,38 +153,26 @@ describe("5-language runtime: en, zh, ja, ru, ar", () => {
 
   test("lazily loads ONLY requested (locale, namespace) and deduplicates concurrent loads", async () => {
     const calls: string[] = [];
+    function loader(id: string) {
+      return async () => {
+        calls.push(id);
+        if (id === "zh:common") await Bun.sleep(15);
+        return { id };
+      };
+    }
     const tracked = createI18n({
-      locales: ["en", "zh", "ja"] as const,
+      locales: ["en", "zh", "ja"],
       defaultLocale: "en",
       namespaces: {
         common: {
-          en: async () => {
-            calls.push("en:common");
-            return { hello: "Hello" } as const;
-          },
-          zh: async () => {
-            calls.push("zh:common");
-            await Bun.sleep(15);
-            return { hello: "你好" } as const;
-          },
-          ja: async () => {
-            calls.push("ja:common");
-            return { hello: "こんにちは" } as const;
-          },
+          en: loader("en:common"),
+          zh: loader("zh:common"),
+          ja: loader("ja:common"),
         },
         settings: {
-          en: async () => {
-            calls.push("en:settings");
-            return { title: "Settings" } as const;
-          },
-          zh: async () => {
-            calls.push("zh:settings");
-            return { title: "设置" } as const;
-          },
-          ja: async () => {
-            calls.push("ja:settings");
-            return { title: "設定" } as const;
-          },
+          en: loader("en:settings"),
+          zh: loader("zh:settings"),
+          ja: loader("ja:settings"),
         },
       },
     });
@@ -230,61 +218,32 @@ describe("server locale negotiation & CDN cache isolation", () => {
   });
 
   test("resolves dynamic routes in order: cookie -> Accept-Language -> default with Vary header", () => {
-    // 1. Cookie wins over Accept-Language
-    const cookieReq = new Request("https://example.com/console", {
-      headers: {
-        cookie: "other=1; kipivo_locale=ar-SA",
-        "accept-language": "zh-CN,zh;q=0.9",
+    const defaults = { locales, defaultLocale: "en" } as const;
+    const withCookie = { ...defaults, storageKey: "kipivo_locale" };
+    const cases = [
+      {
+        headers: { cookie: "other=1; kipivo_locale=ar-SA", "accept-language": "zh-CN,zh;q=0.9" },
+        options: { ...withCookie, extractPathLocale: extractLeadingPathLocale },
+        expected: { locale: "ar", dir: "rtl", source: "cookie" },
       },
-    });
-    expect(
-      resolveRequestLocale(cookieReq, {
-        locales,
-        defaultLocale: "en",
-        storageKey: "kipivo_locale",
-        extractPathLocale: extractLeadingPathLocale,
-      }),
-    ).toEqual({
-      locale: "ar",
-      dir: "rtl",
-      source: "cookie",
-      vary: "Cookie, Accept-Language",
-    });
-
-    // 2. Weighted Accept-Language with BCP-47 fallback
-    const headerReq = new Request("https://example.com/console", {
-      headers: {
-        "accept-language": "de-DE,de;q=0.9,zh-Hans-SG;q=0.8,en;q=0.7",
+      {
+        headers: { "accept-language": "de-DE,de;q=0.9,zh-Hans-SG;q=0.8,en;q=0.7" },
+        options: withCookie,
+        expected: { locale: "zh", dir: "ltr", source: "header" },
       },
-    });
-    expect(
-      resolveRequestLocale(headerReq, {
-        locales,
-        defaultLocale: "en",
-        storageKey: "kipivo_locale",
-      }),
-    ).toEqual({
-      locale: "zh",
-      dir: "ltr",
-      source: "header",
-      vary: "Cookie, Accept-Language",
-    });
-
-    // 3. Default fallback
-    const fallbackReq = new Request("https://example.com/console", {
-      headers: { "accept-language": "fr-FR,es;q=0.8" },
-    });
-    expect(
-      resolveRequestLocale(fallbackReq, {
-        locales,
-        defaultLocale: "en",
-      }),
-    ).toEqual({
-      locale: "en",
-      dir: "ltr",
-      source: "default",
-      vary: "Cookie, Accept-Language",
-    });
+      {
+        headers: { "accept-language": "fr-FR,es;q=0.8" },
+        options: defaults,
+        expected: { locale: "en", dir: "ltr", source: "default" },
+      },
+    ] as const;
+    for (const { headers, options, expected } of cases) {
+      const request = new Request("https://example.com/console", { headers });
+      expect(resolveRequestLocale(request, options)).toEqual({
+        ...expected,
+        vary: "Cookie, Accept-Language",
+      });
+    }
   });
 
   test("parses and serializes locale cookies safely", () => {

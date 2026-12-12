@@ -3,10 +3,10 @@
 Zero-compile, ICU MessageFormat powered, type-safe, lazy-loaded i18n for **React**, **TanStack Start / Router**, **Tauri Desktop**, and **React Native / Expo**.
 
 - **Zero compile step** — plain TypeScript `as const` dictionaries, no codegen, no `generated/` folder, instant Go-to-Definition and Find All References.
-- **Full ICU MessageFormat** — powered by FormatJS `intl-messageformat` (`plural`, `select`, `selectordinal`, `#` localized numbers, `number` / currency / percent skeletons, `date` / `time`, custom named `formats`, and rich `<tag>` elements — even nested inside `plural`/`select`), with an O(1) fast path for static strings (including normal English contractions), true LRU caching, `timeZone` pinning for SSR hydration safety, and graceful `onError` fallback.
+- **Full ICU MessageFormat** — powered by FormatJS `intl-messageformat` (`plural`, `select`, `selectordinal`, `#` localized numbers, `number` / currency / percent skeletons, `date` / `time`, custom named `formats`, and rich `<tag>` elements — even nested inside `plural`/`select`), with a fast path for static strings (including normal English contractions), true LRU caching, `timeZone` pinning for SSR hydration safety, and graceful `onError` fallback.
 - **Compile-time ICU type inference** — powered by `@schummar/icu-type-parser` (0 runtime bytes): `{count, plural, ...}` requires `number`, `{role, select, admin {...} member {...} other {...}}` autocompletes `"admin" | "member"`, `{date, date}` requires `Date | number`, `useTranslations("settings", "billing")` supports typed nested key scoping, and `t.rich` checks `<tag>` renderer keys.
-- **ICU AST CI audit** — `@voidmix/intl/audit` parses every catalog's real ICU AST to catch syntax errors, missing/extra keys, `{param}` typos, argument type mismatches (`date` vs `number`), and `<tag>` mismatches in one line of test.
-- **Per-locale & per-namespace code splitting** — each `(locale, namespace)` splits into its own lazy chunk. Supporting 10 languages still ships only 1 language to the browser.
+- **ICU AST CI audit** — `@voidmix/intl/audit` parses every catalog's real ICU AST to catch syntax errors, missing/extra keys, `{param}` typos, argument type mismatches (`date` vs `number`), `select` option typos, and `<tag>` mismatches in one test.
+- **Per-locale & per-namespace code splitting** — each `(locale, namespace)` splits into its own lazy chunk. Load only requested catalogs, with optional eager fallbacks.
 - **SSR + CDN cache isolation** — `@voidmix/intl/server` resolves URL-prefixed public routes with `vary: null` (CDN-cacheable) and dynamic routes via Cookie → `Accept-Language` → default with `Vary: Cookie, Accept-Language`, plus SEO `hreflang` link generation and automatic RTL (`dir="rtl"`).
 
 ## Install
@@ -21,10 +21,34 @@ npm install @voidmix/intl
 
 | Import | Environment | What's inside |
 |---|---|---|
-| `@voidmix/intl` | React (Web / Desktop / Mobile) | `I18nProvider`, `NamespaceProvider`, `createReactI18n`, `detectClientLocale`, `renderMarkup`, pluggable `LocaleStorageAdapter`, plus core & server helpers |
-| `@voidmix/intl/core` | Platform-agnostic (Zero React, Zero DOM) | `createI18n`, `formatMessage`, `formatRichMessage`, `createIntlFormatters`, `readErrorDetails`, `translateErrorCode`, `translateKnownErrorCode`, `parseMarkup`, `stripMarkup`, TS types |
+| `@voidmix/intl` | React (Web / Desktop / Mobile) | `I18nProvider`, `I18nNamespaceProvider`, `createReactI18n` (returns a typed `NamespaceProvider`), `detectClientLocale`, `detectClientLocaleAsync`, `renderMarkup`, pluggable `LocaleStorageAdapter`, plus core & server helpers |
+| `@voidmix/intl/core` | Platform-agnostic (Zero React, Zero DOM) | `createI18n`, `defineMessages`, `defineLocale`, `formatMessage`, `formatRichMessage`, `createIntlFormatters`, `readErrorDetails`, `translateErrorCode`, `translateKnownErrorCode`, `parseMarkup`, `stripMarkup`, TS types |
 | `@voidmix/intl/server` | Server / Edge / Workers (Zero React, Zero DOM) | `resolveRequestLocale`, `resolveRequestLocaleHint`, `parseAcceptLanguage`, `parseLocaleCookie`, `serializeLocaleCookie`, `stripLocaleFromPathname`, `localizePathname`, `getAlternateLinks`, `getHtmlLocaleProps` |
 | `@voidmix/intl/audit` | Tests / CI | `auditCatalogs`, `assertCatalogsMatch`, `compareMessageCatalogs`, `assertMessageCatalogParity` (ICU AST validation for syntax, keys, arg names/types, and rich tags) |
+
+## Quick start with a single namespace
+
+```ts
+import { createI18n, defineLocale, defineMessages, translateErrorCode } from "@voidmix/intl/core";
+
+const en = defineMessages({
+  hello: "Hello {name}",
+  errors: { unknown: "Something went wrong", limit: "Limit {n, number}" },
+});
+const zh = defineLocale<typeof en>()({
+  hello: "你好，{name}",
+  errors: { unknown: "操作失败", limit: "上限 {n, number}" },
+});
+const i18n = createI18n({ locales: ["en", "zh"], defaultLocale: "en", messages: { en, zh } });
+const { messages } = await i18n.load("zh");
+const t = i18n.createTranslator("zh", "default", messages);
+t("hello", { name: "Alex" });
+
+const errors = i18n.createTranslator("zh", "default", messages, undefined, { prefix: "errors" });
+translateErrorCode({ code: "quota", values: { n: 5 } }, errors, { quota: "limit" });
+```
+
+The helpers preserve literal types. Plain objects with `as const` still work. Error mappings accept keys from the scoped translator. Supply a fourth argument for the fallback key if your catalog has no `unknown` key. Runtime error values still require application-level validation for the selected message.
 
 ## 1. Define ICU Messages (Zero Compile)
 
@@ -122,7 +146,49 @@ test("all locale catalogs have valid ICU syntax and matching keys, args, and tag
 });
 ```
 
-## 5. Examples
+## 5. Loading and hydration in 0.3.0
+
+- `load(locale, namespaces)` loads the requested namespaces. For locales with an explicit `fallbackLocales` entry, it also loads that chain and the default language in parallel. Set `fallbackLoading: "cached"` for the previous cache-only behavior, or `"eager"` to load the default fallback for every language. Without a configured chain, the default remains cache-only.
+- `t.resolve(key)` returns the source locale and template. Plain and rich translations use that locale's ICU rules. `t.raw(key)` still returns just the template.
+- Set `loadRetries: 1` for one additional loader attempt. The default is zero. Concurrent calls share attempts. `onLoadError(error, { locale, namespace, attempts })` runs after the final failure. Explicit `load` and `setLocale` calls reject on failure, so catch them in event handlers. Background preloads and automatic namespace loads report failures without an unhandled rejection.
+- The URL extractor must return a configured locale, matched case-insensitively. For example, `/en-US/about` will negotiate via cookie and headers if only `en` is configured. Cookie and header matching still supports regional variants.
+- The audit now checks named `select` branches. Plural categories may vary by language.
+
+For SSR, pass the loader payload to React. Each provider keeps its overrides local. Shared loaders should return application-wide catalogs. Use request-local providers or separate instances for tenant-specific content. Use `prime` only to explicitly populate the instance cache.
+
+```tsx
+<I18nProvider
+  i18n={i18n}
+  initialLocale={payload.locale}
+  initialMessages={payload.messages}
+  initialFallbackMessages={payload.fallbackMessages}
+>
+  <NamespaceProvider
+    namespace="settings"
+    locale={route.locale}
+    messages={route.messages.settings}
+    fallbackMessages={route.fallbackMessages}
+  >
+    <Settings />
+  </NamespaceProvider>
+</I18nProvider>
+```
+
+Use `detectClientLocaleAsync` for asynchronous storage such as React Native AsyncStorage. Pass the same adapter to `I18nProvider`. Writes run in commit order. Synchronous adapters also work with `detectClientLocale`.
+
+```ts
+const storageAdapter = {
+  read: () => AsyncStorage.getItem("locale"),
+  write: (locale: string) => AsyncStorage.setItem("locale", locale),
+};
+const initialLocale = await detectClientLocaleAsync(i18n, { storageAdapter });
+```
+
+## 6. Development
+
+Use Node 22.18+ and Bun 1.4.5 for the build. Run `bun run check` to check types, build the library and playground, verify browser bundle budgets, and test a consumer against the emitted declarations and ESM entrypoints. Run `bun run bench` for local throughput measurements.
+
+## 7. Examples
 
 - [`examples/react`](./examples/react) — Vite + React 19 SPA (`detectClientLocale`, lazy per-locale & per-namespace chunks, ICU `plural` / `select` / `selectordinal` / currency / date / nested rich tags, RTL).
 - [`examples/tanstack-start`](./examples/tanstack-start) — TanStack Start SSR + TanStack Router (SSR `createServerFn` locale negotiation, CDN-cacheable localized `/$lang/about` routes with `vary: null` + SEO `hreflang`, route-preloaded lazy namespaces via `<NamespaceProvider>`).

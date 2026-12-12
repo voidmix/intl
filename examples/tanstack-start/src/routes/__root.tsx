@@ -25,7 +25,7 @@ export const Route = createRootRoute({
 });
 
 function RootDocument({ children }: { children: ReactNode }) {
-  const { locale, messages } = Route.useLoaderData();
+  const { locale, messages, fallbackMessages } = Route.useLoaderData();
 
   return (
     <html {...getHtmlLocaleProps(locale)}>
@@ -37,6 +37,7 @@ function RootDocument({ children }: { children: ReactNode }) {
           i18n={i18n}
           initialLocale={locale}
           initialMessages={messages}
+          initialFallbackMessages={fallbackMessages}
           storageKey={LOCALE_STORAGE_KEY}
           storage="both"
         >

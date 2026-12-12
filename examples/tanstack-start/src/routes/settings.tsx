@@ -9,10 +9,15 @@ export const Route = createFileRoute("/settings")({
 });
 
 function SettingsRoute() {
-  const { locale, settings } = Route.useLoaderData();
+  const { locale, settings, fallbackMessages } = Route.useLoaderData();
 
   return (
-    <NamespaceProvider namespace="settings" locale={locale} messages={settings}>
+    <NamespaceProvider
+      namespace="settings"
+      locale={locale}
+      messages={settings}
+      fallbackMessages={fallbackMessages}
+    >
       <SettingsContent />
     </NamespaceProvider>
   );

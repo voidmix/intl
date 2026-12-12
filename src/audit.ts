@@ -9,6 +9,8 @@ export type CatalogAuditIssueKind =
   | "missing_param"
   | "extra_param"
   | "param_type_mismatch"
+  | "missing_select_option"
+  | "extra_select_option"
   | "missing_tag"
   | "extra_tag";
 
@@ -28,63 +30,33 @@ export interface CatalogAuditReport {
   readonly issues: readonly CatalogAuditIssue[];
 }
 
-// @formatjs/icu-messageformat-parser TYPE enum values
-const AST_TYPE = {
-  argument: 1,
-  number: 2,
-  date: 3,
-  time: 4,
-  select: 5,
-  plural: 6,
-  tag: 8,
+// FormatJS TYPE values. Literals, pound signs and tags are not parameters.
+const PARAM_KINDS = {
+  1: "argument",
+  2: "number",
+  3: "date",
+  4: "time",
+  5: "select",
+  6: "plural",
 } as const;
-
-type AstParamKind = "argument" | "number" | "date" | "time" | "select" | "plural";
-
-interface AstNode {
-  readonly type: number;
-  readonly value?: string;
-  readonly children?: readonly AstNode[];
-  readonly options?: Readonly<Record<string, { readonly value: readonly AstNode[] }>>;
-}
+type AstParamKind = (typeof PARAM_KINDS)[keyof typeof PARAM_KINDS];
 
 interface ParsedMessageSignature {
   readonly params: Map<string, AstParamKind>;
   readonly tags: Set<string>;
+  readonly selects: Map<string, Set<string>>;
 }
 
-function flattenCatalog(tree: MessageTree, prefix = ""): Map<string, string> {
-  const out = new Map<string, string>();
+function flattenCatalog(tree: MessageTree, prefix = "", out = new Map<string, string>()) {
   for (const [key, value] of Object.entries(tree)) {
     const fullKey = prefix ? `${prefix}.${key}` : key;
     if (typeof value === "string") {
       out.set(fullKey, value);
     } else if (value && typeof value === "object") {
-      for (const [childKey, childLeaf] of flattenCatalog(value as MessageTree, fullKey)) {
-        out.set(childKey, childLeaf);
-      }
+      flattenCatalog(value, fullKey, out);
     }
   }
   return out;
-}
-
-function paramKindForType(type: number): AstParamKind | undefined {
-  switch (type) {
-    case AST_TYPE.argument:
-      return "argument";
-    case AST_TYPE.number:
-      return "number";
-    case AST_TYPE.date:
-      return "date";
-    case AST_TYPE.time:
-      return "time";
-    case AST_TYPE.select:
-      return "select";
-    case AST_TYPE.plural:
-      return "plural";
-    default:
-      return undefined;
-  }
 }
 
 function isCompatibleParamKind(base: AstParamKind, target: AstParamKind): boolean {
@@ -95,27 +67,26 @@ function isCompatibleParamKind(base: AstParamKind, target: AstParamKind): boolea
   return false;
 }
 
-function walkAst(nodes: readonly AstNode[], sig: ParsedMessageSignature) {
+function walkAst(nodes: ReturnType<IntlMessageFormat["getAst"]>, sig: ParsedMessageSignature) {
   for (const node of nodes) {
-    if (node.type === AST_TYPE.tag && node.value) {
+    if ("children" in node) {
       sig.tags.add(node.value);
-      if (node.children) walkAst(node.children, sig);
+      walkAst(node.children, sig);
       continue;
     }
+    if (node.type === 0 || !("value" in node)) continue;
 
-    const kind = paramKindForType(node.type);
-    if (kind && node.value) {
-      // Keep the most specific param kind (e.g. `plural` / `number` / `date` over generic `argument`)
-      const prev = sig.params.get(node.value);
-      if (!prev || prev === "argument") {
-        sig.params.set(node.value, kind);
-      }
-    }
+    const kind = PARAM_KINDS[node.type];
+    const prev = sig.params.get(node.value);
+    if (!prev || prev === "argument") sig.params.set(node.value, kind);
 
-    if (node.options) {
-      for (const option of Object.values(node.options)) {
-        walkAst(option.value, sig);
+    if ("options" in node) {
+      if (kind === "select") {
+        const choices = sig.selects.get(node.value) ?? new Set<string>();
+        for (const choice of Object.keys(node.options)) choices.add(choice);
+        sig.selects.set(node.value, choices);
       }
+      for (const option of Object.values(node.options)) walkAst(option.value, sig);
     }
   }
 }
@@ -126,9 +97,8 @@ function inspectIcuMessage(
 ): { ok: true; sig: ParsedMessageSignature } | { ok: false; error: string } {
   try {
     const imf = new IntlMessageFormat(template, locale, undefined, { ignoreTag: false });
-    const ast = imf.getAst() as unknown as readonly AstNode[];
-    const sig: ParsedMessageSignature = { params: new Map(), tags: new Set() };
-    walkAst(ast, sig);
+    const sig: ParsedMessageSignature = { params: new Map(), tags: new Set(), selects: new Map() };
+    walkAst(imf.getAst(), sig);
     return { ok: true, sig };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -156,129 +126,13 @@ export async function auditCatalogs<
   for (const namespace of i18n.namespaceNames) {
     const baseTree = basePayload.messages[namespace];
     if (!baseTree) continue;
-    const baseFlat = flattenCatalog(baseTree);
-    totalKeys += baseFlat.size;
-
-    const baseSignatures = new Map<string, ParsedMessageSignature>();
-    for (const [key, baseTemplate] of baseFlat) {
-      const parsed = inspectIcuMessage(i18n.defaultLocale, baseTemplate);
-      if (!parsed.ok) {
-        issues.push({
-          locale: i18n.defaultLocale,
-          namespace,
-          key,
-          kind: "invalid_icu",
-          detail: `Invalid ICU message syntax in base locale "${i18n.defaultLocale}": ${parsed.error}`,
-        });
-      } else {
-        baseSignatures.set(key, parsed.sig);
-      }
-    }
-
+    const base = inspectBase(baseTree, i18n.defaultLocale, namespace, issues);
+    totalKeys += base.baseFlat.size;
     for (const locale of i18n.locales) {
       if (locale === i18n.defaultLocale) continue;
       const payload = await i18n.load(locale, [namespace]);
       const targetTree = payload.messages[namespace];
-      if (!targetTree) continue;
-      const targetFlat = flattenCatalog(targetTree);
-
-      for (const [key] of baseFlat) {
-        const targetTemplate = targetFlat.get(key);
-        if (targetTemplate === undefined) {
-          issues.push({
-            locale,
-            namespace,
-            key,
-            kind: "missing_key",
-            detail: `Missing key "${key}" in locale "${locale}"`,
-          });
-          continue;
-        }
-
-        const parsedTarget = inspectIcuMessage(locale, targetTemplate);
-        if (!parsedTarget.ok) {
-          issues.push({
-            locale,
-            namespace,
-            key,
-            kind: "invalid_icu",
-            detail: `Invalid ICU message syntax in "${key}": ${parsedTarget.error}`,
-          });
-          continue;
-        }
-
-        const baseSig = baseSignatures.get(key);
-        if (!baseSig) continue;
-
-        for (const [param, baseKind] of baseSig.params) {
-          const targetKind = parsedTarget.sig.params.get(param);
-          if (!targetKind) {
-            issues.push({
-              locale,
-              namespace,
-              key,
-              kind: "missing_param",
-              detail: `Missing ICU argument "{${param}}" in "${key}"`,
-            });
-          } else if (!isCompatibleParamKind(baseKind, targetKind)) {
-            issues.push({
-              locale,
-              namespace,
-              key,
-              kind: "param_type_mismatch",
-              detail: `Argument "{${param}}" has type "${targetKind}" in "${locale}", expected "${baseKind}"`,
-            });
-          }
-        }
-
-        for (const param of parsedTarget.sig.params.keys()) {
-          if (!baseSig.params.has(param)) {
-            issues.push({
-              locale,
-              namespace,
-              key,
-              kind: "extra_param",
-              detail: `Unexpected ICU argument "{${param}}" not in base locale "${i18n.defaultLocale}"`,
-            });
-          }
-        }
-
-        for (const tag of baseSig.tags) {
-          if (!parsedTarget.sig.tags.has(tag)) {
-            issues.push({
-              locale,
-              namespace,
-              key,
-              kind: "missing_tag",
-              detail: `Missing rich tag "<${tag}>" in "${key}"`,
-            });
-          }
-        }
-
-        for (const tag of parsedTarget.sig.tags) {
-          if (!baseSig.tags.has(tag)) {
-            issues.push({
-              locale,
-              namespace,
-              key,
-              kind: "extra_tag",
-              detail: `Unexpected rich tag "<${tag}>" not in base locale "${i18n.defaultLocale}"`,
-            });
-          }
-        }
-      }
-
-      for (const key of targetFlat.keys()) {
-        if (!baseFlat.has(key)) {
-          issues.push({
-            locale,
-            namespace,
-            key,
-            kind: "extra_key",
-            detail: `Extra key "${key}" not present in base locale "${i18n.defaultLocale}"`,
-          });
-        }
-      }
+      if (targetTree) compareTarget(base, targetTree, locale, issues);
     }
   }
 
@@ -303,8 +157,18 @@ export function compareMessageCatalogs(
   namespace = "default",
 ): CatalogAuditIssue[] {
   const issues: CatalogAuditIssue[] = [];
+  const base = inspectBase(baseTree, baseLocale, namespace, issues);
+  compareTarget(base, targetTree, targetLocale, issues);
+  return issues;
+}
+
+function inspectBase(
+  baseTree: MessageTree,
+  baseLocale: string,
+  namespace: string,
+  issues: CatalogAuditIssue[],
+) {
   const baseFlat = flattenCatalog(baseTree);
-  const targetFlat = flattenCatalog(targetTree);
   const baseSignatures = new Map<string, ParsedMessageSignature>();
 
   for (const [key, baseTemplate] of baseFlat) {
@@ -322,105 +186,113 @@ export function compareMessageCatalogs(
     }
   }
 
-  for (const [key] of baseFlat) {
+  return { baseFlat, baseSignatures, baseLocale, namespace };
+}
+
+function compareTarget(
+  base: ReturnType<typeof inspectBase>,
+  targetTree: MessageTree,
+  targetLocale: string,
+  issues: CatalogAuditIssue[],
+) {
+  const { baseFlat, baseSignatures, baseLocale, namespace } = base;
+  const targetFlat = flattenCatalog(targetTree);
+  function report(key: string, kind: CatalogAuditIssueKind, detail: string) {
+    issues.push({ locale: targetLocale, namespace, key, kind, detail });
+  }
+
+  for (const key of baseFlat.keys()) {
     const targetTemplate = targetFlat.get(key);
     if (targetTemplate === undefined) {
-      issues.push({
-        locale: targetLocale,
-        namespace,
-        key,
-        kind: "missing_key",
-        detail: `Missing key "${key}" in locale "${targetLocale}"`,
-      });
+      report(key, "missing_key", `Missing key "${key}" in locale "${targetLocale}"`);
       continue;
     }
 
     const parsedTarget = inspectIcuMessage(targetLocale, targetTemplate);
     if (!parsedTarget.ok) {
-      issues.push({
-        locale: targetLocale,
-        namespace,
-        key,
-        kind: "invalid_icu",
-        detail: `Invalid ICU message syntax in "${key}": ${parsedTarget.error}`,
-      });
+      report(key, "invalid_icu", `Invalid ICU message syntax in "${key}": ${parsedTarget.error}`);
       continue;
     }
 
+    const target = parsedTarget.sig;
     const baseSig = baseSignatures.get(key);
     if (!baseSig) continue;
 
     for (const [param, baseKind] of baseSig.params) {
-      const targetKind = parsedTarget.sig.params.get(param);
+      const targetKind = target.params.get(param);
       if (!targetKind) {
-        issues.push({
-          locale: targetLocale,
-          namespace,
-          key,
-          kind: "missing_param",
-          detail: `Missing ICU argument "{${param}}" in "${key}"`,
-        });
+        report(key, "missing_param", `Missing ICU argument "{${param}}" in "${key}"`);
       } else if (!isCompatibleParamKind(baseKind, targetKind)) {
-        issues.push({
-          locale: targetLocale,
-          namespace,
+        report(
           key,
-          kind: "param_type_mismatch",
-          detail: `Argument "{${param}}" has type "${targetKind}" in "${targetLocale}", expected "${baseKind}"`,
-        });
+          "param_type_mismatch",
+          `Argument "{${param}}" has type "${targetKind}" in "${targetLocale}", expected "${baseKind}"`,
+        );
       }
     }
 
-    for (const param of parsedTarget.sig.params.keys()) {
+    for (const param of target.params.keys()) {
       if (!baseSig.params.has(param)) {
-        issues.push({
-          locale: targetLocale,
-          namespace,
+        report(
           key,
-          kind: "extra_param",
-          detail: `Unexpected ICU argument "{${param}}" not in base locale "${baseLocale}"`,
-        });
+          "extra_param",
+          `Unexpected ICU argument "{${param}}" not in base locale "${baseLocale}"`,
+        );
+      }
+    }
+
+    for (const [param, expected] of baseSig.selects) {
+      const actual = target.selects.get(param);
+      if (!actual) continue; // Already reported as missing or incompatible.
+      for (const option of expected) {
+        if (!actual.has(option))
+          report(
+            key,
+            "missing_select_option",
+            `Missing select option "${option}" for "{${param}}"`,
+          );
+      }
+      for (const option of actual) {
+        if (!expected.has(option))
+          report(
+            key,
+            "extra_select_option",
+            `Unexpected select option "${option}" for "{${param}}"`,
+          );
       }
     }
 
     for (const tag of baseSig.tags) {
-      if (!parsedTarget.sig.tags.has(tag)) {
-        issues.push({
-          locale: targetLocale,
-          namespace,
-          key,
-          kind: "missing_tag",
-          detail: `Missing rich tag "<${tag}>" in "${key}"`,
-        });
+      if (!target.tags.has(tag)) {
+        report(key, "missing_tag", `Missing rich tag "<${tag}>" in "${key}"`);
       }
     }
 
-    for (const tag of parsedTarget.sig.tags) {
+    for (const tag of target.tags) {
       if (!baseSig.tags.has(tag)) {
-        issues.push({
-          locale: targetLocale,
-          namespace,
+        report(
           key,
-          kind: "extra_tag",
-          detail: `Unexpected rich tag "<${tag}>" not in base locale "${baseLocale}"`,
-        });
+          "extra_tag",
+          `Unexpected rich tag "<${tag}>" not in base locale "${baseLocale}"`,
+        );
       }
     }
   }
 
   for (const key of targetFlat.keys()) {
     if (!baseFlat.has(key)) {
-      issues.push({
-        locale: targetLocale,
-        namespace,
-        key,
-        kind: "extra_key",
-        detail: `Extra key "${key}" not present in base locale "${baseLocale}"`,
-      });
+      report(key, "extra_key", `Extra key "${key}" not present in base locale "${baseLocale}"`);
     }
   }
+}
 
-  return issues;
+function formatIssues(issues: readonly CatalogAuditIssue[], includeNamespace: boolean) {
+  return issues
+    .map(({ locale, namespace, key, kind, detail }) => {
+      const scope = includeNamespace ? `${locale}/${namespace}` : locale;
+      return `- [${scope}] ${key} (${kind}): ${detail}`;
+    })
+    .join("\n");
 }
 
 /**
@@ -435,9 +307,7 @@ export function assertMessageCatalogParity(
 ): void {
   const issues = compareMessageCatalogs(baseTree, targetTree, baseLocale, targetLocale);
   if (issues.length > 0) {
-    const formatted = issues
-      .map((issue) => `- [${issue.locale}] ${issue.key} (${issue.kind}): ${issue.detail}`)
-      .join("\n");
+    const formatted = formatIssues(issues, false);
     throw new Error(
       `@voidmix/intl: message catalog mismatch (${issues.length} issue(s)):\n${formatted}`,
     );
@@ -455,11 +325,7 @@ export async function assertCatalogsMatch<
 >(i18n: I18nInstance<Locale, Schemas>): Promise<CatalogAuditReport> {
   const report = await auditCatalogs(i18n);
   if (!report.ok) {
-    const formatted = report.issues
-      .map(
-        (issue) => `- [${issue.locale}/${issue.namespace}] ${issue.key} (${issue.kind}): ${issue.detail}`,
-      )
-      .join("\n");
+    const formatted = formatIssues(report.issues, true);
     throw new Error(
       `@voidmix/intl: catalog parity check failed with ${report.issues.length} issue(s):\n${formatted}`,
     );

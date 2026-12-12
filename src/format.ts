@@ -116,7 +116,7 @@ function getCompiledMessage(
   ignoreTag: boolean,
   options?: FormatOptions,
 ): IntlMessageFormat {
-  const formatsKey = options?.formatsKey ?? "";
+  const formatsKey = options?.formatsKey ?? (options?.formats ? JSON.stringify(options.formats) : "");
   const tz = options?.timeZone ?? "";
   const cacheKey = `${locale}\0${ignoreTag ? "1" : "0"}\0${tz}\0${formatsKey}\0${template}`;
   return messageFormatCache.getOrCreate(
@@ -135,7 +135,7 @@ const RICH_ICU_SYNTAX = /[{}<>]|''|'[{}\#<>]/;
 
 /**
  * Formats an ICU MessageFormat string to plain text.
- * Uses an O(1) zero-allocation fast path for static strings (including normal English apostrophes).
+ * Uses a fast path that skips ICU compilation for static strings (including normal English apostrophes).
  */
 export function formatMessage(
   locale: string,
@@ -147,7 +147,7 @@ export function formatMessage(
     return template;
   }
   const compiled = getCompiledMessage(locale, template, true, options);
-  const result = compiled.format(params as Record<string, PrimitiveType> | undefined);
+  const result = compiled.format(params);
   return Array.isArray(result) ? result.join("") : String(result ?? "");
 }
 
@@ -165,9 +165,7 @@ export function formatRichMessage<Node>(
     return template;
   }
   const compiled = getCompiledMessage(locale, template, false, options);
-  return compiled.format<Node>(
-    values as Record<string, PrimitiveType | Node | FormatXMLElementFn<Node>>,
-  );
+  return compiled.format<Node>(values);
 }
 
 export interface IntlFormatters {
@@ -182,25 +180,14 @@ export interface IntlFormatters {
 }
 
 export function createIntlFormatters(locale: string, defaultTimeZone?: string): IntlFormatters {
+  const shared = getSharedIcuFormatters(defaultTimeZone);
   return {
     number(value, options) {
-      const formatter = numberFormatCache.getOrCreate(
-        stableOptionsKey(locale, options),
-        () => new Intl.NumberFormat(locale, options),
-      );
-      return formatter.format(value);
+      return shared.getNumberFormat(locale, options).format(value);
     },
     date(value, options) {
       const date = value instanceof Date ? value : new Date(value);
-      const merged =
-        defaultTimeZone && !options?.timeZone
-          ? { ...options, timeZone: defaultTimeZone }
-          : options;
-      const formatter = dateTimeFormatCache.getOrCreate(
-        stableOptionsKey(locale, merged),
-        () => new Intl.DateTimeFormat(locale, merged),
-      );
-      return formatter.format(date);
+      return shared.getDateTimeFormat(locale, options).format(date);
     },
     relativeTime(value, unit, options) {
       const formatter = relativeTimeFormatCache.getOrCreate(

@@ -89,7 +89,7 @@ export type LocaleMessages<Base extends MessageTree> = {
       : never;
 };
 
-export type MessageLoader<T = unknown> = T | (() => T | Promise<T>);
+export type MessageLoader<T = MessageTree> = T | (() => T | Promise<T>);
 
 export type UnwrapMessageLoader<L> = L extends () => infer R
   ? Awaited<R> extends MessageTree
@@ -100,7 +100,7 @@ export type UnwrapMessageLoader<L> = L extends () => infer R
     : never;
 
 export type NamespaceLoaders<Locale extends string> = Readonly<
-  Record<Locale, MessageLoader<unknown>>
+  Record<Locale, MessageLoader<MessageTree>>
 >;
 
 export type NamespacesConfig<Locale extends string> = Readonly<
@@ -110,7 +110,7 @@ export type NamespacesConfig<Locale extends string> = Readonly<
 export type NamespaceSchemas<
   Locale extends string,
   DefaultLocale extends Locale,
-  Namespaces extends NamespacesConfig<Locale>,
+  Namespaces extends Readonly<Record<string, Readonly<Record<Locale, unknown>>>>,
 > = {
   [NS in keyof Namespaces]: UnwrapMessageLoader<Namespaces[NS][DefaultLocale]>;
 };
@@ -140,4 +140,6 @@ export interface Translator<Catalog extends MessageTree> {
   ): string;
   has(key: string): boolean;
   raw(key: string): MessageLeaf | undefined;
+  /** The matching template and its source locale, including fallbacks. */
+  resolve(key: string): { locale: string; template: MessageLeaf } | undefined;
 }

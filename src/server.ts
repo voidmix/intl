@@ -1,7 +1,7 @@
-import { getDirection, matchLocale } from "./locale-utils";
+import { createRtlSet, getDirection, matchLocale } from "./locale-utils";
 import type { Direction } from "./types";
 
-export { getDirection, matchLocale } from "./locale-utils";
+export { getDirection, matchLocale };
 
 export const DEFAULT_LOCALE_STORAGE_KEY = "locale";
 
@@ -75,7 +75,7 @@ export function parseAcceptLanguage<Locale extends string>(
         const [k, v] = param.trim().split("=");
         if (k?.trim().toLowerCase() === "q" && v !== undefined) {
           const parsed = Number.parseFloat(v.trim());
-          if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 1) {
+          if (parsed >= 0 && parsed <= 1) {
             q = parsed;
           }
         }
@@ -125,6 +125,12 @@ export function extractLeadingPathLocale(pathname: string): string | undefined {
   return firstSegment || undefined;
 }
 
+// Only configured path segments can bypass header negotiation.
+function pathLocale<L extends string>(segment: string | undefined, locales: readonly L[]) {
+  const normalized = segment?.toLowerCase();
+  return locales.find((locale) => locale.toLowerCase() === normalized);
+}
+
 export function stripLocaleFromPathname<Locale extends string>(
   pathname: string,
   locales: readonly Locale[],
@@ -133,14 +139,10 @@ export function stripLocaleFromPathname<Locale extends string>(
   const first = extractLeadingPathLocale(normalized);
   if (!first) return { locale: undefined, pathname: "/" };
 
-  const exact = locales.find((l) => l.toLowerCase() === first.toLowerCase());
+  const exact = pathLocale(first, locales);
   if (!exact) return { locale: undefined, pathname: normalized };
 
-  const rest = normalized.slice(1 + first.length);
-  return {
-    locale: exact,
-    pathname: rest.length === 0 ? "/" : rest.startsWith("/") ? rest : `/${rest}`,
-  };
+  return { locale: exact, pathname: normalized.slice(1 + first.length) || "/" };
 }
 
 export function localizePathname<Locale extends string>(
@@ -212,68 +214,34 @@ export function resolveRequestLocaleHint<Locale extends string>(
     readonly storageKey?: string;
   },
 ): Locale | undefined {
-  const cookieLocale = parseLocaleCookie(headers.get("cookie"), {
-    locales: options.locales,
-    storageKey: options.storageKey,
-  });
-  if (cookieLocale) return cookieLocale;
+  return negotiate(headers, options)?.locale;
+}
 
-  return parseAcceptLanguage(headers.get("accept-language"), options.locales);
+function negotiate<L extends string>(
+  headers: Headers,
+  options: { locales: readonly L[]; storageKey?: string },
+) {
+  const cookie = parseLocaleCookie(headers.get("cookie"), options);
+  if (cookie) return { locale: cookie, source: "cookie" } as const;
+  const header = parseAcceptLanguage(headers.get("accept-language"), options.locales);
+  if (header) return { locale: header, source: "header" } as const;
 }
 
 export function resolveRequestLocale<Locale extends string>(
   request: Request | { readonly url: string; readonly headers: Headers },
   options: ResolveRequestLocaleOptions<Locale>,
 ): ResolvedRequestLocale<Locale> {
-  const rtlSet = options.rtlLocales
-    ? new Set(options.rtlLocales.map((l) => l.toLowerCase()))
-    : undefined;
-
   const pathname = new URL(request.url, "http://localhost").pathname;
-  if (options.extractPathLocale) {
-    const pathCandidate = options.extractPathLocale(pathname);
-    const pathLocale = matchLocale(pathCandidate, options.locales);
-    if (pathLocale) {
-      return {
-        locale: pathLocale,
-        dir: getDirection(pathLocale, rtlSet),
-        source: "path",
-        vary: null,
-      };
-    }
-  }
-
-  const cookieLocale = parseLocaleCookie(request.headers.get("cookie"), {
-    locales: options.locales,
-    storageKey: options.storageKey,
-  });
-  if (cookieLocale) {
-    return {
-      locale: cookieLocale,
-      dir: getDirection(cookieLocale, rtlSet),
-      source: "cookie",
-      vary: "Cookie, Accept-Language",
-    };
-  }
-
-  const headerLocale = parseAcceptLanguage(
-    request.headers.get("accept-language"),
-    options.locales,
-  );
-  if (headerLocale) {
-    return {
-      locale: headerLocale,
-      dir: getDirection(headerLocale, rtlSet),
-      source: "header",
-      vary: "Cookie, Accept-Language",
-    };
-  }
+  const path = options.extractPathLocale && pathLocale(options.extractPathLocale(pathname), options.locales);
+  const { locale, source } = path
+    ? { locale: path, source: "path" as const }
+    : negotiate(request.headers, options) ?? { locale: options.defaultLocale, source: "default" as const };
 
   return {
-    locale: options.defaultLocale,
-    dir: getDirection(options.defaultLocale, rtlSet),
-    source: "default",
-    vary: "Cookie, Accept-Language",
+    locale,
+    dir: getDirection(locale, createRtlSet(options.rtlLocales)),
+    source,
+    vary: path ? null : "Cookie, Accept-Language",
   };
 }
 
@@ -281,9 +249,8 @@ export function getHtmlLocaleProps(
   locale: string,
   rtlLocales?: readonly string[],
 ): { lang: string; dir: Direction } {
-  const rtlSet = rtlLocales ? new Set(rtlLocales.map((l) => l.toLowerCase())) : undefined;
   return {
     lang: locale,
-    dir: getDirection(locale, rtlSet),
+    dir: getDirection(locale, createRtlSet(rtlLocales)),
   };
 }

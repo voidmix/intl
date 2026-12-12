@@ -6,12 +6,14 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useLayoutEffect,
+  useSyncExternalStore,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { FormatXMLElementFn, PrimitiveType } from "intl-messageformat";
-import type { I18nInstance, IntlFormatters } from "./core";
+import type { CreateTranslatorOptions, I18nInstance, I18nPayload, IntlFormatters } from "./core";
 import { formatRichMessage, type FormatOptions } from "./format";
 import { parseMarkup } from "./markup";
 import {
@@ -27,7 +29,6 @@ import type {
   LookupSubtree,
   MarkupNode,
   MessageKey,
-  MessageParamValue,
   MessagePrefix,
   MessageTree,
   RichRenderer,
@@ -40,7 +41,12 @@ export type LocaleStorageMode = "cookie" | "localStorage" | "both" | "none";
 
 export interface LocaleStorageAdapter {
   read?(): string | null | undefined;
-  write(locale: string): void;
+  write(locale: string): void | Promise<void>;
+}
+
+export interface AsyncLocaleStorageAdapter {
+  read?(): Promise<string | null | undefined>;
+  write(locale: string): void | Promise<void>;
 }
 
 export interface RichTranslator<Catalog extends MessageTree> extends Translator<Catalog> {
@@ -95,10 +101,11 @@ function attachRich<Catalog extends MessageTree>(
     renderers: Readonly<Record<string, RichRenderer<ReactNode>>>,
     ...args: TranslatorArgs<LookupMessage<Catalog, typeof key>>
   ): ReactNode => {
-    const template = base.raw(key);
-    if (template === undefined) {
+    const resolved = base.resolve(key);
+    if (!resolved) {
       return base(key, ...args);
     }
+    const { template } = resolved;
     const params = args[0] as Readonly<Record<string, PrimitiveType>> | undefined;
     const values: Record<string, PrimitiveType | ReactNode | FormatXMLElementFn<ReactNode>> = {
       ...(params ?? {}),
@@ -107,7 +114,7 @@ function attachRich<Catalog extends MessageTree>(
       values[tag] = (chunks) => renderer(wrapChunks(chunks));
     }
     try {
-      const formatted = formatRichMessage<ReactNode>(locale, template, values, formatOpts);
+      const formatted = formatRichMessage<ReactNode>(resolved.locale, template, values, formatOpts);
       return Array.isArray(formatted) ? wrapChunks(formatted) : formatted;
     } catch (err) {
       const resolvedKey = prefix ? `${prefix}.${key}` : key;
@@ -184,32 +191,55 @@ export function detectClientLocale<
   return i18n.defaultLocale;
 }
 
+export async function detectClientLocaleAsync<
+  Locale extends string,
+  Schemas extends Record<string, MessageTree>,
+>(
+  i18n: I18nInstance<Locale, Schemas>,
+  options: {
+    storageKey?: string;
+    storage?: LocaleStorageMode;
+    storageAdapter?: AsyncLocaleStorageAdapter | LocaleStorageAdapter;
+  } = {},
+): Promise<Locale> {
+  const { storageAdapter, ...browser } = options;
+  if (storageAdapter?.read) {
+    try {
+      const matched = i18n.matchLocale(await storageAdapter.read());
+      if (matched) return matched;
+    } catch {
+      // Continue with browser preferences or the default locale.
+    }
+  }
+  return detectClientLocale(i18n, browser);
+}
+
+const useCommitEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 interface InternalStateValue {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  i18n: I18nInstance<any, any>;
   locale: string;
   dir: Direction;
   timeZone?: string;
-  locales: readonly string[];
-  messages: Record<string, MessageTree>;
+  store: ReturnType<typeof createCatalogStore>;
+  fallbacks?: CreateTranslatorOptions["fallbackMessages"];
+  overrides?: Record<string, MessageTree>;
   setLocale: (locale: string) => Promise<void>;
-  registerNamespace: (namespace: string, initialCatalog?: MessageTree) => () => void;
-  ensureNamespace: (namespace: string) => Promise<void>;
+  registerNamespace: (namespace: string) => () => void;
 }
 
 const I18nStateContext = createContext<InternalStateValue | null>(null);
 const I18nLoadingContext = createContext<boolean>(false);
 
-function persistLocale(
+async function persistLocale(
   locale: string,
   storage: LocaleStorageMode,
   storageKey: string,
   cookieOptions?: Omit<CookieOptions, "storageKey">,
-  storageAdapter?: LocaleStorageAdapter,
+  storageAdapter?: LocaleStorageAdapter | AsyncLocaleStorageAdapter,
 ) {
   if (storageAdapter) {
     try {
-      storageAdapter.write(locale);
+      await storageAdapter.write(locale);
     } catch {
       // Persistence failures must not prevent or roll back a locale transition.
     }
@@ -225,9 +255,7 @@ function persistLocale(
   }
   if ((storage === "cookie" || storage === "both") && typeof document !== "undefined") {
     try {
-      const secure =
-        cookieOptions?.secure ??
-        (typeof window !== "undefined" && window.location.protocol === "https:");
+      const secure = cookieOptions?.secure ?? window.location.protocol === "https:";
       document.cookie = serializeLocaleCookie(locale, {
         ...cookieOptions,
         storageKey,
@@ -239,27 +267,40 @@ function persistLocale(
   }
 }
 
-function collectInitialMessages<
-  Locale extends string,
-  Schemas extends Record<string, MessageTree>,
->(
-  i18n: I18nInstance<Locale, Schemas>,
-  locale: Locale,
-  initialMessages?: LoadedNamespaces<Schemas>,
-): Record<string, MessageTree> {
-  const seeded: Record<string, MessageTree> = {};
-  if (initialMessages) {
-    for (const [ns, cat] of Object.entries(initialMessages)) {
-      if (cat) seeded[ns] = cat;
-    }
-  }
+// This store belongs to one provider and one locale. Server and route payloads
+// never enter the shared loader cache. Notify only readers of a changed catalog.
+function createCatalogStore(
+  i18n: I18nInstance<any, any>,
+  locale: string,
+  initial: LoadedNamespaces<Record<string, MessageTree>>,
+) {
+  const catalogs = new Map(Object.entries(initial));
+  const listeners = new Map<string, Set<() => void>>();
   for (const ns of i18n.namespaceNames) {
-    if (!seeded[ns]) {
-      const cached = i18n.getCached(locale, ns);
-      if (cached) seeded[ns] = cached;
-    }
+    if (!catalogs.get(ns) && i18n.isLoaded(locale, ns))
+      catalogs.set(ns, i18n.getCached(locale, ns));
   }
-  return seeded;
+  const read = (ns: string) => catalogs.get(ns);
+  return {
+    read,
+    subscribe(ns: string, listener: () => void) {
+      const set = listeners.get(ns) ?? new Set();
+      listeners.set(ns, set);
+      set.add(listener);
+      return () => {
+        set.delete(listener);
+        if (!set.size) listeners.delete(ns);
+      };
+    },
+    async ensure(ns: string) {
+      if (read(ns)) return;
+      const { messages } = await i18n.load(locale, [ns]);
+      const catalog = messages[ns];
+      if (!catalog || catalogs.get(ns) === catalog) return;
+      catalogs.set(ns, catalog);
+      listeners.get(ns)?.forEach((notify) => notify());
+    },
+  };
 }
 
 export interface I18nProviderProps<
@@ -271,9 +312,10 @@ export interface I18nProviderProps<
   initialLocale?: Locale;
   /**
    * Initial messages resolved in the root/route loader for zero-flash SSR hydration.
-   * Only the active locale's loaded namespaces are needed.
+   * Pass initialFallbackMessages alongside eager fallback payloads.
    */
   initialMessages?: LoadedNamespaces<Schemas>;
+  initialFallbackMessages?: I18nPayload<Locale, Schemas>["fallbackMessages"];
   /**
    * Optional per-provider IANA time zone (overrides `i18n.timeZone`) for SSR-consistent
    * date & time formatting.
@@ -284,7 +326,7 @@ export interface I18nProviderProps<
   /** Where to persist client locale changes. Defaults to `"both"`. */
   storage?: LocaleStorageMode;
   /** Optional custom storage adapter (e.g. React Native SecureStore/AsyncStorage). Overrides `storage`. */
-  storageAdapter?: LocaleStorageAdapter;
+  storageAdapter?: LocaleStorageAdapter | AsyncLocaleStorageAdapter;
   cookieOptions?: Omit<CookieOptions, "storageKey">;
   /** Sync `document.documentElement.lang` and `.dir` on client. Defaults to `true`. */
   syncDocument?: boolean;
@@ -298,13 +340,11 @@ export interface I18nProviderProps<
   children: ReactNode;
 }
 
-export function I18nProvider<
-  Locale extends string,
-  Schemas extends Record<string, MessageTree>,
->({
+export function I18nProvider<Locale extends string, Schemas extends Record<string, MessageTree>>({
   i18n,
   initialLocale,
   initialMessages,
+  initialFallbackMessages,
   timeZone,
   storageKey = DEFAULT_LOCALE_STORAGE_KEY,
   storage = "both",
@@ -317,122 +357,114 @@ export function I18nProvider<
 }: I18nProviderProps<Locale, Schemas>) {
   const startLocale = initialLocale ?? i18n.defaultLocale;
   const effectiveTimeZone = timeZone ?? i18n.timeZone;
-
   const [state, setState] = useState<{
     locale: Locale;
-    messages: Record<string, MessageTree>;
-  }>(() => {
-    if (initialMessages) {
-      i18n.prime(startLocale, initialMessages);
-    }
-    return {
-      locale: startLocale,
-      messages: collectInitialMessages(i18n, startLocale, initialMessages),
-    };
-  });
-
-  // Zero-flash synchronous derived-state sync when URL/loader `initialLocale` changes
-  // with preloaded `initialMessages` (e.g. navigating `/en/about` -> `/ja/about`).
-  const [prevInitialLocale, setPrevInitialLocale] = useState(initialLocale);
-  if (initialLocale !== undefined && initialLocale !== prevInitialLocale) {
-    setPrevInitialLocale(initialLocale);
-    if (initialMessages) {
-      i18n.prime(initialLocale, initialMessages);
+    messages?: LoadedNamespaces<Schemas>;
+    fallbacks?: I18nPayload<Locale, Schemas>["fallbackMessages"];
+  }>(() => ({
+    locale: startLocale,
+    messages: initialMessages,
+    fallbacks: initialFallbackMessages,
+  }));
+  const [previous, setPrevious] = useState(initialLocale);
+  // React retries this render before rendering children. No global cache writes.
+  if (previous !== initialLocale) {
+    setPrevious(initialLocale);
+    if (initialLocale !== undefined && initialMessages) {
       setState({
         locale: initialLocale,
-        messages: collectInitialMessages(i18n, initialLocale, initialMessages),
+        messages: initialMessages,
+        fallbacks: initialFallbackMessages,
       });
     }
   }
 
+  const fromLoader = state.locale === startLocale && initialMessages !== undefined;
+  const seed = fromLoader ? initialMessages : state.messages;
+  const store = useMemo(
+    () => createCatalogStore(i18n, state.locale, seed ?? {}),
+    [i18n, state.locale, seed],
+  );
   const [isLoading, setIsLoading] = useState(false);
-
-  // Track which namespaces are currently active/mounted so `setLocale` reloads them automatically.
-  const activeNamespacesRef = useRef<Map<string, number>>(new Map());
-  if (activeNamespacesRef.current.size === 0) {
-    const initialActive = Object.keys(state.messages);
-    for (const ns of initialActive) {
-      activeNamespacesRef.current.set(ns, 1);
-    }
-    if (initialActive.length === 0 && i18n.namespaceNames.length === 1) {
-      activeNamespacesRef.current.set(i18n.namespaceNames[0]!, 1);
-    }
-  }
-
-  // Monotonic token to prevent stale async locale switches from winning races.
-  const switchSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-  const currentLocaleRef = useRef(state.locale);
-  currentLocaleRef.current = state.locale;
-
-  const onLocaleChangeRef = useRef(onLocaleChange);
-  onLocaleChangeRef.current = onLocaleChange;
-
-  const cookieOptionsRef = useRef(cookieOptions);
-  cookieOptionsRef.current = cookieOptions;
-
-  const storageAdapterRef = useRef(storageAdapter);
-  storageAdapterRef.current = storageAdapter;
-
-  // React 19 StrictMode replays effects in dev; re-arm on mount and cancel in-flight commits on unmount.
-  useEffect(() => {
-    mountedRef.current = true;
+  const active = useRef(new Map<string, number>());
+  const registerNamespace = useCallback((ns: string) => {
+    const counts = active.current;
+    counts.set(ns, (counts.get(ns) ?? 0) + 1);
     return () => {
-      mountedRef.current = false;
-      switchSeqRef.current += 1;
+      const left = (counts.get(ns) ?? 1) - 1;
+      if (left > 0) counts.set(ns, left);
+      else counts.delete(ns);
     };
   }, []);
 
-  const prevEffectInitialLocaleRef = useRef(initialLocale);
+  const sequence = useRef(0);
+  const currentLocale = useRef(state.locale);
+  const lastInitial = useRef(initialLocale);
+  const persistence = useRef(Promise.resolve());
+  const options = useRef({ storage, storageKey, cookieOptions, storageAdapter, onLocaleChange });
+  const rootNamespaces = useRef(Object.keys(initialMessages ?? {}));
 
-  // When URL/loader `initialLocale` changes externally, load any active namespaces not yet supplied.
-  useEffect(() => {
-    if (initialLocale === undefined || initialLocale === prevEffectInitialLocaleRef.current) return;
-    prevEffectInitialLocaleRef.current = initialLocale;
+  useCommitEffect(() => {
+    currentLocale.current = state.locale;
+    options.current = { storage, storageKey, cookieOptions, storageAdapter, onLocaleChange };
+    if (fromLoader) rootNamespaces.current = Object.keys(initialMessages ?? {});
+  });
+  useCommitEffect(
+    () => () => {
+      sequence.current++;
+    },
+    [],
+  );
 
-    if (initialLocale !== currentLocaleRef.current) {
-      // `initialLocale` changed without preloaded `initialMessages` -> load all active namespaces.
-      const seq = ++switchSeqRef.current;
-      const targets = Array.from(activeNamespacesRef.current.keys()) as (keyof Schemas & string)[];
-      const toLoad =
-        targets.length > 0
-          ? targets
-          : (i18n.namespaceNames.slice(0, 1) as (keyof Schemas & string)[]);
+  const switchLocale = useCallback(
+    async (next: string, external = false) => {
+      if (!i18n.isLocale(next)) return;
+      // Even choosing the current locale supersedes any pending request.
+      const seq = ++sequence.current;
+      if (next === currentLocale.current) {
+        setIsLoading(false);
+        return;
+      }
+      const targets = new Set([...rootNamespaces.current, ...active.current.keys()]);
+      if (!targets.size && i18n.namespaceNames.length) targets.add(i18n.namespaceNames[0]!);
       setIsLoading(true);
-      void i18n
-        .load(initialLocale, toLoad)
-        .then((payload) => {
-          if (switchSeqRef.current !== seq) return;
-          setState({
-            locale: initialLocale,
-            messages: payload.messages as Record<string, MessageTree>,
-          });
-        })
-        .finally(() => {
-          if (switchSeqRef.current === seq) setIsLoading(false);
-        });
-      return;
-    }
+      try {
+        const payload = await i18n.load(next, [...targets]);
+        if (seq !== sequence.current) return;
+        currentLocale.current = next;
+        setState({ locale: next, messages: payload.messages, fallbacks: payload.fallbackMessages });
+      } finally {
+        if (seq === sequence.current) setIsLoading(false);
+      }
 
-    // `initialLocale` already synced synchronously during render; top up any remaining active namespaces.
-    const missingActive = Array.from(activeNamespacesRef.current.keys()).filter(
-      (ns) => !i18n.getCached(initialLocale, ns as keyof Schemas & string),
-    );
-    if (missingActive.length > 0) {
-      const seq = ++switchSeqRef.current;
-      void i18n
-        .load(initialLocale, missingActive as (keyof Schemas & string)[])
-        .then((payload) => {
-          if (switchSeqRef.current !== seq || currentLocaleRef.current !== initialLocale) return;
-          setState((prev) => ({
-            ...prev,
-            messages: { ...prev.messages, ...(payload.messages as Record<string, MessageTree>) },
-          }));
-        });
-    }
-  }, [i18n, initialLocale]);
+      if (external) return;
+      const opts = options.current;
+      // Serialize writes so a slow async adapter cannot restore an older choice.
+      persistence.current = persistence.current.then(() =>
+        persistLocale(next, opts.storage, opts.storageKey, opts.cookieOptions, opts.storageAdapter),
+      );
+      await persistence.current;
+      if (seq === sequence.current) {
+        try {
+          await opts.onLocaleChange?.(next);
+        } catch {
+          // Callback failures never roll back a committed locale.
+        }
+      }
+    },
+    [i18n],
+  );
+  const setLocale = useCallback((next: string) => switchLocale(next), [switchLocale]);
 
-  // Sync <html lang dir> on client whenever active locale changes.
+  useCommitEffect(() => {
+    if (initialLocale === lastInitial.current) return;
+    lastInitial.current = initialLocale;
+    if (initialLocale !== undefined) {
+      // A preloaded URL already rendered synchronously and must also cancel old work.
+      void switchLocale(initialLocale, true).catch(() => undefined);
+    }
+  }, [initialLocale, switchLocale]);
+
   useEffect(() => {
     if (!syncDocument || typeof document === "undefined") return;
     const root = document.documentElement;
@@ -440,138 +472,29 @@ export function I18nProvider<
     root.dir = i18n.getDir(state.locale);
   }, [i18n, state.locale, syncDocument]);
 
-  const setLocale = useCallback(
-    async (next: string) => {
-      if (!i18n.isLocale(next)) return;
-      if (next === currentLocaleRef.current) return;
-
-      const seq = ++switchSeqRef.current;
-      const namespacesToLoad = Array.from(activeNamespacesRef.current.keys()) as (keyof Schemas &
-        string)[];
-      const targets =
-        namespacesToLoad.length > 0
-          ? namespacesToLoad
-          : (i18n.namespaceNames.slice(0, 1) as (keyof Schemas & string)[]);
-
-      setIsLoading(true);
-      let committed = false;
-      try {
-        const payload = await i18n.load(next, targets);
-        if (!mountedRef.current || switchSeqRef.current !== seq) return;
-        persistLocale(next, storage, storageKey, cookieOptionsRef.current, storageAdapterRef.current);
-        setState({
-          locale: next,
-          messages: payload.messages as Record<string, MessageTree>,
-        });
-        committed = true;
-      } finally {
-        if (mountedRef.current && switchSeqRef.current === seq) {
-          setIsLoading(false);
-        }
-      }
-
-      if (committed && mountedRef.current) {
-        try {
-          await onLocaleChangeRef.current?.(next);
-        } catch {
-          // Callback failures never roll back a committed locale change.
-        }
-      }
-    },
-    [i18n, storage, storageKey],
-  );
-
-  // Cross-tab sync when localStorage is enabled.
   useEffect(() => {
-    if (!syncTabs || typeof window === "undefined") return;
+    if (!syncTabs || storageAdapter || typeof window === "undefined") return;
     if (storage !== "localStorage" && storage !== "both") return;
     const onStorage = (event: StorageEvent) => {
       if (event.key !== storageKey || !event.newValue) return;
-      if (i18n.isLocale(event.newValue) && event.newValue !== currentLocaleRef.current) {
-        void setLocale(event.newValue);
-      }
+      void setLocale(event.newValue).catch(() => undefined);
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [i18n, setLocale, storage, storageKey, syncTabs]);
+  }, [setLocale, storage, storageAdapter, storageKey, syncTabs]);
 
-  const ensureNamespace = useCallback(
-    async (namespace: string) => {
-      const targetLocale = currentLocaleRef.current;
-      const cached = i18n.getCached(targetLocale, namespace as keyof Schemas & string);
-      if (cached) {
-        setState((prev) =>
-          prev.locale === targetLocale && prev.messages[namespace] === cached
-            ? prev
-            : prev.locale === targetLocale
-              ? { ...prev, messages: { ...prev.messages, [namespace]: cached } }
-              : prev,
-        );
-        return;
-      }
-
-      const payload = await i18n.load(targetLocale, [namespace as keyof Schemas & string]);
-      const loadedCatalog = payload.messages[namespace as keyof Schemas & string];
-      if (!loadedCatalog) return;
-      setState((prev) =>
-        prev.locale === targetLocale
-          ? { ...prev, messages: { ...prev.messages, [namespace]: loadedCatalog } }
-          : prev,
-      );
-    },
-    [i18n],
-  );
-
-  const registerNamespace = useCallback(
-    (namespace: string, initialCatalog?: MessageTree) => {
-      const count = activeNamespacesRef.current.get(namespace) ?? 0;
-      activeNamespacesRef.current.set(namespace, count + 1);
-
-      if (initialCatalog) {
-        const locale = currentLocaleRef.current;
-        i18n.prime(locale, { [namespace]: initialCatalog } as LoadedNamespaces<Schemas>);
-        setState((prev) =>
-          prev.messages[namespace] === initialCatalog
-            ? prev
-            : { ...prev, messages: { ...prev.messages, [namespace]: initialCatalog } },
-        );
-      } else {
-        void ensureNamespace(namespace);
-      }
-
-      return () => {
-        const current = activeNamespacesRef.current.get(namespace) ?? 0;
-        if (current <= 1) {
-          activeNamespacesRef.current.delete(namespace);
-        } else {
-          activeNamespacesRef.current.set(namespace, current - 1);
-        }
-      };
-    },
-    [ensureNamespace, i18n],
-  );
-
+  const fallbacks = fromLoader ? initialFallbackMessages : state.fallbacks;
   const stateValue = useMemo<InternalStateValue>(
     () => ({
-      i18n,
       locale: state.locale,
       dir: i18n.getDir(state.locale),
       timeZone: effectiveTimeZone,
-      locales: i18n.locales,
-      messages: state.messages,
+      store,
+      fallbacks,
       setLocale,
       registerNamespace,
-      ensureNamespace,
     }),
-    [
-      effectiveTimeZone,
-      ensureNamespace,
-      i18n,
-      registerNamespace,
-      setLocale,
-      state.locale,
-      state.messages,
-    ],
+    [effectiveTimeZone, fallbacks, i18n, registerNamespace, setLocale, state.locale, store],
   );
 
   return createElement(
@@ -590,12 +513,14 @@ export function I18nNamespaceProvider({
   namespace,
   locale,
   messages,
+  fallbackMessages,
   children,
 }: {
   namespace: string;
   /** Locale that `messages` belongs to. Defaults to the provider's locale at mount time. */
   locale?: string;
   messages?: MessageTree;
+  fallbackMessages?: CreateTranslatorOptions["fallbackMessages"];
   children: ReactNode;
 }) {
   const ctx = useContext(I18nStateContext);
@@ -603,28 +528,45 @@ export function I18nNamespaceProvider({
     throw new Error("@voidmix/intl: I18nNamespaceProvider must be used inside I18nProvider");
   }
 
-  const mountedLocaleRef = useRef(locale ?? ctx.locale);
-  const effectiveLocale = locale ?? mountedLocaleRef.current;
-  const matchesActiveLocale = effectiveLocale === ctx.locale;
+  const mountedLocale = useRef(ctx.locale);
+  const matches = (locale ?? mountedLocale.current) === ctx.locale;
+  const local = matches ? messages : undefined;
+  const scoped = useMemo<InternalStateValue>(() => {
+    if (!local) return ctx;
+    let fallbacks = ctx.fallbacks;
+    if (fallbackMessages) {
+      const merged = { ...fallbacks };
+      for (const [language, catalogs] of Object.entries(fallbackMessages)) {
+        const tree = catalogs?.[namespace];
+        if (tree) merged[language] = { ...merged[language], [namespace]: tree };
+      }
+      fallbacks = merged;
+    }
+    return { ...ctx, fallbacks, overrides: { ...ctx.overrides, [namespace]: local } };
+  }, [ctx, local, namespace, fallbackMessages]);
 
-  // Synchronously prime during render so SSR and first client paint already have the namespace.
-  if (messages && matchesActiveLocale && ctx.i18n.getCached(ctx.locale, namespace) !== messages) {
-    ctx.i18n.prime(ctx.locale, { [namespace]: messages });
-  }
+  useCatalog(scoped, namespace);
+  return createElement(I18nStateContext.Provider, { value: scoped }, children);
+}
 
+function useCatalog(ctx: InternalStateValue, ns: string) {
+  const { store, registerNamespace, overrides } = ctx;
+  const local = overrides?.[ns];
+  const subscribe = useCallback((notify: () => void) => store.subscribe(ns, notify), [store, ns]);
+  const getSnapshot = useCallback(() => local ?? store.read(ns), [local, store, ns]);
+  const catalog = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useEffect(() => {
-    return ctx.registerNamespace(namespace, matchesActiveLocale ? messages : undefined);
-  }, [ctx.registerNamespace, namespace, messages, matchesActiveLocale]);
-
-  return createElement(Fragment, null, children);
+    const unregister = registerNamespace(ns);
+    if (!local) void store.ensure(ns).catch(() => undefined);
+    return unregister;
+  }, [local, ns, registerNamespace, store]);
+  return catalog;
 }
 
 function useInternalI18n(): InternalStateValue {
   const ctx = useContext(I18nStateContext);
   if (!ctx) {
-    throw new Error(
-      "@voidmix/intl: useLocale/useTranslations must be used inside I18nProvider",
-    );
+    throw new Error("@voidmix/intl: useLocale/useTranslations must be used inside I18nProvider");
   }
   return ctx;
 }
@@ -639,10 +581,9 @@ export interface LocaleControls<Locale extends string> {
   readonly format: IntlFormatters;
 }
 
-export function createReactI18n<
-  Locale extends string,
-  Schemas extends Record<string, MessageTree>,
->(i18n: I18nInstance<Locale, Schemas>) {
+export function createReactI18n<Locale extends string, Schemas extends Record<string, MessageTree>>(
+  i18n: I18nInstance<Locale, Schemas>,
+) {
   function useLocale(): LocaleControls<Locale> {
     const ctx = useInternalI18n();
     const isLoading = useContext(I18nLoadingContext);
@@ -679,18 +620,16 @@ export function createReactI18n<
     const ctx = useInternalI18n();
     const ns = namespace ?? "default";
 
-    useEffect(() => {
-      return ctx.registerNamespace(ns);
-    }, [ctx.registerNamespace, ns]);
+    const catalog = useCatalog(ctx, ns);
 
     return useMemo(() => {
       const base = i18n.createTranslator(
         ctx.locale as Locale,
         ns as keyof Schemas & string,
-        ctx.messages as LoadedNamespaces<Schemas>,
+        { [ns]: catalog } as LoadedNamespaces<Schemas>,
         undefined,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        { prefix, timeZone: ctx.timeZone } as any,
+        { prefix, timeZone: ctx.timeZone, fallbackMessages: ctx.fallbacks } as any,
       );
       return attachRich(
         base as unknown as Translator<MessageTree>,
@@ -700,7 +639,7 @@ export function createReactI18n<
         { formats: i18n.formats, formatsKey: i18n.formatsKey, timeZone: ctx.timeZone },
         i18n,
       );
-    }, [ctx.locale, ctx.messages, ctx.timeZone, ns, prefix]);
+    }, [ctx.locale, catalog, ctx.fallbacks, ctx.timeZone, ns, prefix]);
   }
 
   function useI18n(): "default" extends keyof Schemas
@@ -715,10 +654,7 @@ export function createReactI18n<
     readonly t: RichTranslator<Schemas[NS]>;
     readonly isReady: boolean;
   };
-  function useI18n<
-    NS extends keyof Schemas & string,
-    Prefix extends MessagePrefix<Schemas[NS]>,
-  >(
+  function useI18n<NS extends keyof Schemas & string, Prefix extends MessagePrefix<Schemas[NS]>>(
     namespace: NS,
     prefix: Prefix,
   ): LocaleControls<Locale> & {
@@ -738,9 +674,7 @@ export function createReactI18n<
     const ns = namespace ?? "default";
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const t = useTranslations(ns as any, prefix as any);
-    const isReady = Boolean(
-      ctx.messages[ns] ?? i18n.getCached(ctx.locale as Locale, ns as keyof Schemas & string),
-    );
+    const isReady = Boolean(ctx.overrides?.[ns] ?? ctx.store.read(ns));
     return useMemo(() => ({ ...controls, t, isReady }), [controls, isReady, t]);
   }
 
@@ -748,14 +682,22 @@ export function createReactI18n<
     namespace,
     locale,
     messages,
+    fallbackMessages,
     children,
   }: {
     namespace: NS;
     locale?: Locale;
     messages?: MessageTree;
+    fallbackMessages?: I18nPayload<Locale, Schemas>["fallbackMessages"];
     children: ReactNode;
   }) {
-    return createElement(I18nNamespaceProvider, { namespace, locale, messages, children });
+    return createElement(I18nNamespaceProvider, {
+      namespace,
+      locale,
+      messages,
+      fallbackMessages,
+      children,
+    });
   }
 
   return {
@@ -766,5 +708,3 @@ export function createReactI18n<
     useI18n,
   };
 }
-
-export type { MessageParamValue };

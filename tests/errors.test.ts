@@ -85,27 +85,31 @@ describe("safe structured error-code localization", () => {
       merge_conflict: "conflict",
     } as const;
 
-    const wrappedT = (key: string, values?: Record<string, unknown>) =>
-      (t as unknown as (k: string, v?: Record<string, unknown>) => string)(key, values);
+    if (false) {
+      // @ts-expect-error typo in a scoped key
+      translateErrorCode({}, t, { bad: "rateLmit" });
+      // @ts-expect-error unknown fallback key
+      translateErrorCode({}, t, errorMap, "missing");
+      // @ts-expect-error unknown mapped key
+      translateKnownErrorCode({}, t, { bad: "missing" });
+    }
 
     expect(
       translateErrorCode(
         { data: { error: { code: "rate_limited", values: { limit: 100 } } } },
-        wrappedT,
+        t,
         errorMap,
       ),
     ).toBe("触发频率限制（最多 100 次请求）。");
 
-    expect(
-      translateErrorCode(new Error("SQL syntax error at line 42"), wrappedT, errorMap),
-    ).toBe("操作失败，请稍后重试。");
+    expect(translateErrorCode(new Error("SQL syntax error at line 42"), t, errorMap)).toBe(
+      "操作失败，请稍后重试。",
+    );
 
-    expect(
-      translateKnownErrorCode({ data: { code: "merge_conflict" } }, wrappedT, errorMap),
-    ).toBe("检测到合并冲突。");
+    expect(translateKnownErrorCode({ data: { code: "merge_conflict" } }, t, errorMap)).toBe(
+      "检测到合并冲突。",
+    );
 
-    expect(
-      translateKnownErrorCode({ data: { code: "unmapped_code" } }, wrappedT, errorMap),
-    ).toBeNull();
+    expect(translateKnownErrorCode({ data: { code: "unmapped_code" } }, t, errorMap)).toBeNull();
   });
 });

@@ -19,6 +19,10 @@ const RTL_LANGS = new Set([
   "yi",
 ]);
 
+export function createRtlSet(locales?: readonly string[]) {
+  return locales && new Set(locales.map((locale) => locale.toLowerCase()));
+}
+
 export function getDirection(locale: string, rtlLocales?: ReadonlySet<string>): Direction {
   const normalized = locale.toLowerCase();
   if (rtlLocales?.has(normalized)) return "rtl";
@@ -35,28 +39,43 @@ export function matchLocale<Locale extends string>(
   const cleaned = tag.trim().toLowerCase().replace(/_/g, "-");
   if (!cleaned) return undefined;
 
-  // 1. Exact case-insensitive match (e.g. "zh-Hans" -> "zh-Hans", "en" -> "en")
-  for (const locale of locales) {
-    if (locale.toLowerCase() === cleaned) return locale;
-  }
+  const exact = locales.find((locale) => locale.toLowerCase() === cleaned);
+  if (exact) return exact;
 
-  // 2. Prefix / subtag fallback (e.g. "zh-Hans-CN" -> "zh-Hans" -> "zh")
+  const base = cleaned.split("-")[0]!;
+  const candidates = locales.filter((l) => l.toLowerCase().split("-")[0] === base);
+  if (candidates.length < 2) return candidates[0];
+
+  // Preserve explicit subtags, then use likely scripts for regional variants.
+  // Non-standard app locales and runtimes without Intl.Locale still work.
   const parts = cleaned.split("-");
-  while (parts.length > 1) {
+  while (parts.length > 2) {
     parts.pop();
     const prefix = parts.join("-");
-    for (const locale of locales) {
-      if (locale.toLowerCase() === prefix) return locale;
-    }
+    const parent = candidates.find((l) => l.toLowerCase() === prefix);
+    if (parent) return parent;
   }
-
-  // 3. Base language match against regional configured locales (e.g. "en" -> "en-US")
-  const base = cleaned.split("-")[0];
-  if (base) {
-    for (const locale of locales) {
-      if (locale.toLowerCase().split("-")[0] === base) return locale;
+  const generic = candidates.find((l) => l.toLowerCase() === base);
+  try {
+    const requested = new Intl.Locale(cleaned);
+    const script = requested.maximize().script;
+    let sameScript: Locale | undefined;
+    for (const candidate of candidates) {
+      if (candidate === generic) continue;
+      const tag = new Intl.Locale(candidate);
+      if (tag.maximize().script !== script) continue;
+      if (requested.region && tag.region === requested.region) return candidate;
+      if (requested.script && tag.script === requested.script) return candidate;
+      sameScript ??= candidate;
     }
+    if (
+      sameScript &&
+      (requested.script || !generic || new Intl.Locale(base).maximize().script !== script)
+    ) {
+      return sameScript;
+    }
+  } catch {
+    // Fall back to the configured base or the first regional variant.
   }
-
-  return undefined;
+  return generic ?? candidates[0];
 }

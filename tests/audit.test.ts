@@ -46,7 +46,7 @@ describe("ICU AST catalog parity audit (CI helper)", () => {
           syntaxCheck: "损坏的 {ok",
           // Extra key not in base
           extraOops: "多余",
-        } as never,
+        },
       },
     });
 

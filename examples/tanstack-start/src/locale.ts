@@ -37,5 +37,6 @@ export const loadSettingsLocale = createServerFn().handler(async () => {
   return {
     locale: payload.locale,
     settings: payload.messages.settings,
+    fallbackMessages: payload.fallbackMessages,
   };
 });

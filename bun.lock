@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "tsr-i18n",
+      "name": "@voidmix/intl",
       "dependencies": {
         "@schummar/icu-type-parser": "^1.29.0",
         "intl-messageformat": "^12.2.1",

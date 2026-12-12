@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act, useState, type ReactNode } from "react";
+import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { createI18n } from "../src/core";
 import { createReactI18n } from "../src/react";
@@ -22,22 +22,27 @@ function DemoPage({ showSettingsInitially = false }: { showSettingsInitially?: b
     <div data-locale={locale} data-dir={dir}>
       <h1>{t("greeting", { name: "Zack" })}</h1>
       <p data-testid="files">{t("files", { count: 2, repo: "kipivo" })}</p>
-      <p data-testid="tos">
+      <p>
         {t.rich("tos", {
           terms: (children) => <a href="/terms">{children}</a>,
           privacy: (children) => <a href="/privacy">{children}</a>,
         })}
       </p>
-      <button type="button" data-testid="to-zh" onClick={() => void setLocale("zh")}>
-        zh
-      </button>
-      <button type="button" data-testid="to-ar" onClick={() => void setLocale("ar")}>
-        ar
-      </button>
-      <button type="button" data-testid="to-ru" onClick={() => void setLocale("ru")}>
-        ru
-      </button>
-      <button type="button" data-testid="toggle-settings" onClick={() => setShowSettings((s) => !s)}>
+      {(["zh", "ar", "ru"] as const).map((target) => (
+        <button
+          key={target}
+          type="button"
+          data-testid={`to-${target}`}
+          onClick={() => void setLocale(target)}
+        >
+          {target}
+        </button>
+      ))}
+      <button
+        type="button"
+        data-testid="toggle-settings"
+        onClick={() => setShowSettings((s) => !s)}
+      >
         settings
       </button>
       {showSettings && <LazySettings />}
@@ -59,28 +64,82 @@ function LazySettings() {
 }
 
 describe("React 19 SSR & interactive multi-language switching", () => {
+  test("request and route overrides stay local across sibling trees and SSR requests", () => {
+    const app = createI18n({
+      locales: ["en"],
+      defaultLocale: "en",
+      messages: { en: async () => ({ title: "static" }) },
+    });
+    const r = createReactI18n(app);
+    function Text() {
+      return <p>{r.useTranslations()("title")}</p>;
+    }
+    for (const title of ["first", "second"]) {
+      const html = renderToString(
+        <r.I18nProvider i18n={app} initialMessages={{ default: { title: "root" } }}>
+          <r.NamespaceProvider namespace="default" messages={{ title }}>
+            <Text />
+          </r.NamespaceProvider>
+          <Text />
+        </r.I18nProvider>,
+      );
+      expect(html).toBe(`<p>${title}</p><p>root</p>`);
+      expect(app.getCached("en", "default")).toBeUndefined();
+    }
+  });
+
+  test("hydrated rich fallbacks use source plurals with a cold client cache", async () => {
+    const app = createI18n({
+      locales: ["en", "zh"],
+      defaultLocale: "en",
+      fallbackLoading: "eager",
+      messages: {
+        en: async () => ({ files: "<b>{n, plural, one {# file} other {# files}}</b>" }) as const,
+        zh: {},
+      },
+    });
+    const payload = await app.load("zh");
+    app.clearCache();
+    const r = createReactI18n(app);
+    function Text() {
+      const t = r.useTranslations();
+      return <p>{t.rich("files", { b: (chunks) => <b>{chunks}</b> }, { n: 1 })}</p>;
+    }
+    const html = renderToString(
+      <r.I18nProvider
+        i18n={app}
+        initialLocale="zh"
+        initialMessages={payload.messages}
+        initialFallbackMessages={payload.fallbackMessages}
+      >
+        <Text />
+      </r.I18nProvider>,
+    );
+    expect(html).toBe("<p><b>1 file</b></p>");
+    expect(app.getCached("en", "default")).toBeUndefined();
+  });
+
   test("SSR renders isolated locales concurrently without cross-request leakage", async () => {
     const [enPayload, arPayload, ruPayload] = await Promise.all([
       i18n.load("en", ["common", "settings"]),
       i18n.load("ar", ["common", "settings"]),
       i18n.load("ru", ["common", "settings"]),
     ]);
-
-    const enHtml = renderToString(
-      <I18nProvider i18n={i18n} initialLocale="en" initialMessages={enPayload.messages}>
-        <DemoPage showSettingsInitially />
-      </I18nProvider>,
-    );
-    const arHtml = renderToString(
-      <I18nProvider i18n={i18n} initialLocale="ar" initialMessages={arPayload.messages}>
-        <DemoPage showSettingsInitially />
-      </I18nProvider>,
-    );
-    const ruHtml = renderToString(
-      <I18nProvider i18n={i18n} initialLocale="ru" initialMessages={ruPayload.messages}>
-        <DemoPage showSettingsInitially />
-      </I18nProvider>,
-    );
+    function renderPage(payload: typeof enPayload, children: ReactNode, timeZone?: string) {
+      return renderToString(
+        <I18nProvider
+          i18n={i18n}
+          initialLocale={payload.locale}
+          initialMessages={payload.messages}
+          timeZone={timeZone}
+        >
+          {children}
+        </I18nProvider>,
+      );
+    }
+    const enHtml = renderPage(enPayload, <DemoPage showSettingsInitially />);
+    const arHtml = renderPage(arPayload, <DemoPage showSettingsInitially />);
+    const ruHtml = renderPage(ruPayload, <DemoPage showSettingsInitially />);
 
     expect(enHtml).toContain('data-locale="en" data-dir="ltr"');
     expect(enHtml).toContain("Welcome back, Zack!");
@@ -124,16 +183,19 @@ describe("React 19 SSR & interactive multi-language switching", () => {
         </p>
       );
     }
-    const oneHtml = renderToString(
-      <nr.I18nProvider i18n={nestedRichI18n} initialLocale="en" initialMessages={nrPayload.messages}>
-        <Summary count={1} />
-      </nr.I18nProvider>,
-    );
-    const manyHtml = renderToString(
-      <nr.I18nProvider i18n={nestedRichI18n} initialLocale="en" initialMessages={nrPayload.messages}>
-        <Summary count={1200} />
-      </nr.I18nProvider>,
-    );
+    function renderSummary(count: number) {
+      return renderToString(
+        <nr.I18nProvider
+          i18n={nestedRichI18n}
+          initialLocale="en"
+          initialMessages={nrPayload.messages}
+        >
+          <Summary count={count} />
+        </nr.I18nProvider>,
+      );
+    }
+    const oneHtml = renderSummary(1);
+    const manyHtml = renderSummary(1200);
     expect(oneHtml).toBe("<p>Matched <strong>1</strong> file in <code>kipivo</code></p>");
     expect(manyHtml).toBe("<p>Matched <strong>1,200</strong> files in <code>kipivo</code></p>");
 
@@ -147,26 +209,8 @@ describe("React 19 SSR & interactive multi-language switching", () => {
         </p>
       );
     }
-    const utcBillingHtml = renderToString(
-      <I18nProvider
-        i18n={i18n}
-        initialLocale="en"
-        initialMessages={enPayload.messages}
-        timeZone="UTC"
-      >
-        <BillingView />
-      </I18nProvider>,
-    );
-    const tokyoBillingHtml = renderToString(
-      <I18nProvider
-        i18n={i18n}
-        initialLocale="en"
-        initialMessages={enPayload.messages}
-        timeZone="Asia/Tokyo"
-      >
-        <BillingView />
-      </I18nProvider>,
-    );
+    const utcBillingHtml = renderPage(enPayload, <BillingView />, "UTC");
+    const tokyoBillingHtml = renderPage(enPayload, <BillingView />, "Asia/Tokyo");
     expect(utcBillingHtml).toContain("Dec 31, 2026");
     expect(tokyoBillingHtml).toContain("Jan 1, 2027");
   });
@@ -175,6 +219,19 @@ describe("React 19 SSR & interactive multi-language switching", () => {
     let win: Window;
     let container: HTMLDivElement;
     let root: Root;
+
+    async function render(element: ReactNode) {
+      await act(async () => {
+        root.render(element);
+      });
+    }
+
+    async function click(id: string, delay = 30) {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
+        await Bun.sleep(delay);
+      });
+    }
 
     beforeEach(() => {
       win = new Window({ url: "http://localhost/" });
@@ -198,44 +255,252 @@ describe("React 19 SSR & interactive multi-language switching", () => {
       await win.happyDOM.close();
     });
 
+    test("route fallbacks hydrate with a cold cache without reloading the catalog", async () => {
+      const app = createI18n({
+        locales: ["en", "zh"],
+        defaultLocale: "en",
+        fallbackLoading: "eager",
+        messages: {
+          en: async () => ({ label: "{n, plural, one {# file} other {# files}}" }) as const,
+          zh: async () => ({}),
+        },
+      });
+      const r = createReactI18n(app);
+      const payload = await app.load("zh");
+      function Text() {
+        const t = r.useTranslations();
+        return <p>{t("label", { n: 1 })}</p>;
+      }
+      const content = (
+        <r.I18nProvider i18n={app} initialLocale="zh">
+          <r.NamespaceProvider
+            namespace="default"
+            locale="zh"
+            messages={payload.messages.default}
+            fallbackMessages={payload.fallbackMessages}
+          >
+            <Text />
+          </r.NamespaceProvider>
+        </r.I18nProvider>
+      );
+      await act(async () => root.unmount());
+      container.innerHTML = renderToString(content);
+      const original = container.firstChild;
+      app.clearCache();
+      const errors: unknown[] = [];
+      await act(async () => {
+        root = hydrateRoot(container, content, {
+          onRecoverableError: (error) => errors.push(error),
+        });
+      });
+      expect(container.textContent).toBe("1 file");
+      expect(container.firstChild).toBe(original);
+      expect(errors).toEqual([]);
+      expect(app.getCached("en", "default")).toBeUndefined();
+      expect(app.getCached("zh", "default")).toBeUndefined();
+    });
+
+    test("return to current language and preloaded URL both cancel a pending switch", async () => {
+      for (const target of ["en", "ja"] as const) {
+        let finish!: (value: { label: string }) => void;
+        const writes: string[] = [];
+        const app = createI18n({
+          locales: ["en", "zh", "ja"],
+          defaultLocale: "en",
+          messages: {
+            en: { label: "English" },
+            ja: { label: "日本語" },
+            zh: () =>
+              new Promise<{ label: string }>((resolve) => {
+                finish = resolve;
+              }),
+          },
+        });
+        const r = createReactI18n(app);
+        let switchTo!: (locale: "en" | "zh") => Promise<void>;
+        function View() {
+          const { locale, isLoading, setLocale } = r.useLocale();
+          switchTo = setLocale;
+          return (
+            <span>
+              {locale}/{String(isLoading)}
+            </span>
+          );
+        }
+        const draw = (locale: "ja" | "en") =>
+          render(
+            <r.I18nProvider
+              i18n={app}
+              initialLocale={locale}
+              initialMessages={{ default: { label: locale } }}
+              storageAdapter={{
+                write(value) {
+                  writes.push(value);
+                },
+              }}
+            >
+              <View />
+            </r.I18nProvider>,
+          );
+        await draw("en");
+        let pending!: Promise<void>;
+        await act(async () => {
+          pending = switchTo("zh");
+        });
+        if (target === "en") await act(async () => switchTo("en"));
+        else await draw("ja");
+        expect(container.textContent).toBe(target + "/false");
+        await act(async () => {
+          finish({ label: "中文" });
+          await pending;
+        });
+        expect(container.textContent).toBe(target + "/false");
+        expect(writes).toEqual([]);
+      }
+    });
+
+    test("lazy namespace updates do not rerender unrelated translators", async () => {
+      const app = createI18n({
+        locales: ["en"],
+        defaultLocale: "en",
+        namespaces: {
+          common: { en: { title: "Ready" } },
+          extra: { en: async () => ({ text: "Loaded" }) },
+        },
+      });
+      const r = createReactI18n(app);
+      let renders = 0;
+      function Common() {
+        renders++;
+        return <p>{r.useTranslations("common")("title")}</p>;
+      }
+      function Extra() {
+        return <p>{r.useTranslations("extra")("text")}</p>;
+      }
+      await render(
+        <r.I18nProvider i18n={app}>
+          <Common />
+          <Extra />
+        </r.I18nProvider>,
+      );
+      expect(container.textContent).toBe("ReadyLoaded");
+      expect(renders).toBe(1);
+    });
+
+    test("an eager fallback is loaded for an inline primary without initial payload", async () => {
+      const app = createI18n({
+        locales: ["en", "zh"],
+        defaultLocale: "en",
+        fallbackLoading: "eager",
+        messages: { en: async () => ({ greeting: "Hi" }), zh: {} },
+      });
+      const r = createReactI18n(app);
+      function View() {
+        const { isReady, t } = r.useI18n();
+        return <p>{isReady ? t("greeting") : "Loading"}</p>;
+      }
+      await render(
+        <r.I18nProvider i18n={app} initialLocale="zh">
+          <View />
+        </r.I18nProvider>,
+      );
+      expect(container.textContent).toBe("Hi");
+    });
+
+    test("failed background loads are reported, user failures reset loading, async storage is ordered", async () => {
+      const errors: string[] = [];
+      const app = createI18n({
+        locales: ["en", "zh", "ja", "fr"],
+        defaultLocale: "en",
+        messages: {
+          en: { hello: "Hello" },
+          ja: { hello: "ようこそ" },
+          zh: { hello: "你好" },
+          fr: async () => {
+            throw new Error("offline");
+          },
+        },
+        onLoadError(error) {
+          errors.push(error.message);
+        },
+      });
+      const r = createReactI18n(app);
+      let change!: (locale: "fr" | "zh" | "ja") => Promise<void>;
+      const writes: string[] = [];
+      function View() {
+        const { t, isLoading, setLocale } = r.useI18n();
+        change = setLocale;
+        return <span>{isLoading ? "Loading" : t("hello")}</span>;
+      }
+      function draw(locale: "en" | "fr") {
+        return render(
+          <r.I18nProvider
+            i18n={app}
+            initialLocale={locale}
+            storageAdapter={{
+              async write(value) {
+                writes.push(value);
+                if (value === "zh") {
+                  await Bun.sleep(5);
+                  writes.push("failed");
+                  throw new Error("denied");
+                }
+              },
+            }}
+          >
+            <View />
+          </r.I18nProvider>,
+        );
+      }
+      await draw("en");
+      await draw("fr");
+      expect(container.textContent).toBe("Hello");
+      await act(async () => {
+        await expect(change("fr")).rejects.toThrow("offline");
+      });
+      expect(errors).toEqual(["offline", "offline"]);
+      expect(container.textContent).toBe("Hello");
+      let first!: Promise<void>;
+      await act(async () => {
+        first = change("zh");
+      });
+      await act(async () => {
+        await Promise.all([first, change("ja")]);
+      });
+      expect(writes).toEqual(["zh", "failed", "ja"]);
+      expect(container.textContent).toBe("ようこそ");
+    });
+
     test("switches locales without reload, syncs html lang/dir + storage, and reloads active lazy namespaces", async () => {
       const initial = await i18n.load("en", ["common"]);
       const committed: AppLocale[] = [];
 
-      await act(async () => {
-        root.render(
-          <I18nProvider
-            i18n={i18n}
-            initialLocale="en"
-            initialMessages={initial.messages}
-            storageKey="kipivo_locale"
-            storage="both"
-            onLocaleChange={(l) => committed.push(l)}
-          >
-            <DemoPage />
-          </I18nProvider>,
-        );
-      });
+      await render(
+        <I18nProvider
+          i18n={i18n}
+          initialLocale="en"
+          initialMessages={initial.messages}
+          storageKey="kipivo_locale"
+          storage="both"
+          onLocaleChange={(l) => committed.push(l)}
+        >
+          <DemoPage />
+        </I18nProvider>,
+      );
 
       expect(win.document.documentElement.lang).toBe("en");
       expect(win.document.documentElement.dir).toBe("ltr");
       expect(container.querySelector("h1")?.textContent).toBe("Welcome back, Zack!");
 
       // Mount lazy settings namespace while in English
-      await act(async () => {
-        (container.querySelector('[data-testid="toggle-settings"]') as HTMLButtonElement).click();
-        await Bun.sleep(20);
-      });
+      await click("toggle-settings", 20);
       expect(container.querySelector('[data-testid="settings"] h2')?.textContent).toBe(
         "Workspace Settings",
       );
       expect(container.querySelector('[data-testid="seats"]')?.textContent).toBe("2 active seats");
 
       // Switch to Arabic (RTL) -> BOTH common AND mounted settings reload automatically!
-      await act(async () => {
-        (container.querySelector('[data-testid="to-ar"]') as HTMLButtonElement).click();
-        await Bun.sleep(30);
-      });
+      await click("to-ar");
 
       expect(win.document.documentElement.lang).toBe("ar");
       expect(win.document.documentElement.dir).toBe("rtl");
@@ -250,10 +515,7 @@ describe("React 19 SSR & interactive multi-language switching", () => {
       expect(container.querySelector('[data-testid="danger"] strong')?.textContent).toBe("prod");
 
       // Switch to Russian -> Slavic plural updates in both namespaces
-      await act(async () => {
-        (container.querySelector('[data-testid="to-ru"]') as HTMLButtonElement).click();
-        await Bun.sleep(30);
-      });
+      await click("to-ru");
       expect(win.document.documentElement.lang).toBe("ru");
       expect(win.document.documentElement.dir).toBe("ltr");
       expect(container.querySelector('[data-testid="files"]')?.textContent).toBe(
@@ -264,32 +526,33 @@ describe("React 19 SSR & interactive multi-language switching", () => {
       );
     });
 
-    test("NamespaceProvider primes route-loader messages and does not overwrite after locale switch", async () => {
+    test("NamespaceProvider scopes route-loader messages and does not overwrite after locale switch", async () => {
       const [enCommon, enSettings] = await Promise.all([
         i18n.load("en", ["common"]),
         i18n.load("en", ["settings"]),
       ]);
 
-      await act(async () => {
-        root.render(
-          <I18nProvider i18n={i18n} initialLocale="en" initialMessages={enCommon.messages}>
-            <NamespaceProvider namespace="settings" locale="en" messages={enSettings.messages.settings}>
-              <DemoPage showSettingsInitially />
-            </NamespaceProvider>
-          </I18nProvider>,
-        );
-      });
+      await render(
+        <I18nProvider i18n={i18n} initialLocale="en" initialMessages={enCommon.messages}>
+          <NamespaceProvider
+            namespace="settings"
+            locale="en"
+            messages={enSettings.messages.settings}
+          >
+            <DemoPage showSettingsInitially />
+          </NamespaceProvider>
+        </I18nProvider>,
+      );
 
       expect(container.querySelector('[data-testid="settings"] h2')?.textContent).toBe(
         "Workspace Settings",
       );
 
       // Even though NamespaceProvider still holds old `locale="en"` prop, switching to zh must NOT regress it
-      await act(async () => {
-        (container.querySelector('[data-testid="to-zh"]') as HTMLButtonElement).click();
-        await Bun.sleep(30);
-      });
-      expect(container.querySelector('[data-testid="settings"] h2')?.textContent).toBe("工作区设置");
+      await click("to-zh");
+      expect(container.querySelector('[data-testid="settings"] h2')?.textContent).toBe(
+        "工作区设置",
+      );
       expect(container.querySelector('[data-testid="seats"]')?.textContent).toBe("2 个活跃席位");
     });
 
@@ -314,18 +577,16 @@ describe("React 19 SSR & interactive multi-language switching", () => {
       let trigger!: (locale: "slow" | "fast") => Promise<void>;
       function RaceProbe() {
         const { locale, setLocale, t } = r.useI18n();
-        trigger = setLocale as (l: "slow" | "fast") => Promise<void>;
+        trigger = setLocale;
         return <span data-locale={locale}>{t("label")}</span>;
       }
 
       const initial = await raceI18n.load("en");
-      await act(async () => {
-        root.render(
-          <r.I18nProvider i18n={raceI18n} initialLocale="en" initialMessages={initial.messages}>
-            <RaceProbe />
-          </r.I18nProvider>,
-        );
-      });
+      await render(
+        <r.I18nProvider i18n={raceI18n} initialLocale="en" initialMessages={initial.messages}>
+          <RaceProbe />
+        </r.I18nProvider>,
+      );
 
       // Kick off slow switch, then immediately kick off fast switch
       await act(async () => {
@@ -345,23 +606,19 @@ describe("React 19 SSR & interactive multi-language switching", () => {
         i18n.load("zh", ["common"]),
       ]);
 
-      await act(async () => {
-        root.render(
-          <I18nProvider i18n={i18n} initialLocale="en" initialMessages={enPayload.messages}>
-            <DemoPage />
-          </I18nProvider>,
-        );
-      });
+      await render(
+        <I18nProvider i18n={i18n} initialLocale="en" initialMessages={enPayload.messages}>
+          <DemoPage />
+        </I18nProvider>,
+      );
       expect(container.querySelector("h1")?.textContent).toBe("Welcome back, Zack!");
 
       // Simulate TanStack Router navigating `/en/privacy` -> `/zh/privacy`
-      await act(async () => {
-        root.render(
-          <I18nProvider i18n={i18n} initialLocale="zh" initialMessages={zhPayload.messages}>
-            <DemoPage />
-          </I18nProvider>,
-        );
-      });
+      await render(
+        <I18nProvider i18n={i18n} initialLocale="zh" initialMessages={zhPayload.messages}>
+          <DemoPage />
+        </I18nProvider>,
+      );
       expect(container.querySelector("h1")?.textContent).toBe("欢迎回来，Zack！");
       expect(win.document.documentElement.lang).toBe("zh");
     });
@@ -394,20 +651,18 @@ describe("React 19 SSR & interactive multi-language switching", () => {
       }
 
       const initial = await slowI18n.load("en");
-      await act(async () => {
-        root.render(
-          <r.I18nProvider
-            i18n={slowI18n}
-            initialLocale="en"
-            initialMessages={initial.messages}
-            storageKey="sync_locale"
-            storage="localStorage"
-          >
-            <TextOnly />
-            <Controls />
-          </r.I18nProvider>,
-        );
-      });
+      await render(
+        <r.I18nProvider
+          i18n={slowI18n}
+          initialLocale="en"
+          initialMessages={initial.messages}
+          storageKey="sync_locale"
+          storage="localStorage"
+        >
+          <TextOnly />
+          <Controls />
+        </r.I18nProvider>,
+      );
       expect(renders).toBe(1);
 
       // Switching en -> zh must only re-render TextOnly ONCE (when zh commits), not twice for isLoading=true/false
@@ -419,9 +674,7 @@ describe("React 19 SSR & interactive multi-language switching", () => {
 
       // Cross-tab storage event switching back to en
       await act(async () => {
-        win.dispatchEvent(
-          new win.StorageEvent("storage", { key: "sync_locale", newValue: "en" }),
-        );
+        win.dispatchEvent(new win.StorageEvent("storage", { key: "sync_locale", newValue: "en" }));
         await Bun.sleep(20);
       });
       expect(container.querySelector('[data-testid="text"]')?.textContent).toBe("Hello");
@@ -430,30 +683,25 @@ describe("React 19 SSR & interactive multi-language switching", () => {
     test("uses custom storageAdapter and never rolls back locale when onLocaleChange rejects", async () => {
       const written: string[] = [];
       const initial = await i18n.load("en", ["common"]);
-      await act(async () => {
-        root.render(
-          <I18nProvider
-            i18n={i18n}
-            initialLocale="en"
-            initialMessages={initial.messages}
-            storageAdapter={{
-              write(next) {
-                written.push(next);
-              },
-            }}
-            onLocaleChange={async () => {
-              throw new Error("remote sync failed");
-            }}
-          >
-            <DemoPage />
-          </I18nProvider>,
-        );
-      });
+      await render(
+        <I18nProvider
+          i18n={i18n}
+          initialLocale="en"
+          initialMessages={initial.messages}
+          storageAdapter={{
+            write(next) {
+              written.push(next);
+            },
+          }}
+          onLocaleChange={async () => {
+            throw new Error("remote sync failed");
+          }}
+        >
+          <DemoPage />
+        </I18nProvider>,
+      );
 
-      await act(async () => {
-        (container.querySelector('[data-testid="to-zh"]') as HTMLButtonElement).click();
-        await Bun.sleep(30);
-      });
+      await click("to-zh");
 
       // Locale committed & persisted despite async onLocaleChange failure
       expect(written).toEqual(["zh"]);

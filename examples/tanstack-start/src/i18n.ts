@@ -25,5 +25,5 @@ export const i18n = createI18n({
 
 export type AppLocale = (typeof i18n.locales)[number];
 
-export const { I18nProvider, NamespaceProvider, useLocale, useTranslations, useI18n } =
+export const { I18nProvider, NamespaceProvider, useTranslations, useI18n } =
   createReactI18n(i18n);

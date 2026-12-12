@@ -25,3 +25,17 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck, build, and test
         run: bun run check
+      # tsdown requires Node 22. Exercise the packed library on Node 20 separately.
+      - name: Prepare React 18 consumer
+        run: |
+          mkdir -p "$RUNNER_TEMP/consumer"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/consumer"
+          cp .output/scripts/consumer.js "$RUNNER_TEMP/consumer/consumer.mjs"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+      - name: Test packed ESM library on Node 20 and React 18
+        run: |
+          cd "$RUNNER_TEMP/consumer"
+          npm install --ignore-scripts --no-audit --no-fund ./voidmix-intl-*.tgz react@18.0.0 react-dom@18.0.0
+          node consumer.mjs
