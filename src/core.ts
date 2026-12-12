@@ -1,3 +1,5 @@
+import { createCatalogCache, type LoadingPolicy, type LoadOptions, type I18nEvent } from "./cache";
+export type { CacheOptions, LoadOptions, LoadingPolicy, LoadErrorInfo, I18nEvent } from "./cache";
 import type { Formats, PrimitiveType } from "intl-messageformat";
 import {
   createIntlFormatters,
@@ -10,6 +12,7 @@ import { createRtlSet, getDirection, matchLocale } from "./locale-utils";
 import type {
   Direction,
   LoadedNamespaces,
+  LoaderContext,
   LocaleMessages,
   LookupSubtree,
   MessagePrefix,
@@ -18,6 +21,9 @@ import type {
   NamespaceSchemas,
   NamespacesConfig,
   Translator,
+  TranslatorArgs,
+  LookupMessage,
+  MessageKey,
 } from "./types";
 
 export * from "./format";
@@ -42,12 +48,6 @@ export function defineLocale<Base extends MessageTree>() {
   return <const T extends LocaleMessages<Base>>(messages: T & ExactLocale<Base, T>): T => messages;
 }
 
-export interface LoadErrorInfo<Locale extends string> {
-  readonly locale: Locale;
-  readonly namespace: string;
-  readonly attempts: number;
-}
-
 export interface MissingKeyInfo<Locale extends string> {
   readonly locale: Locale;
   readonly namespace: string;
@@ -65,12 +65,15 @@ export interface I18nPayload<Locale extends string, Schemas extends Record<strin
   readonly locale: Locale;
   readonly dir: Direction;
   readonly messages: LoadedNamespaces<Schemas>;
-  /** Hydrate alongside messages when eager fallbacks are enabled. */
+  /** Hydrate alongside messages, including any available cache-only fallbacks. */
   readonly fallbackMessages?: Partial<Record<Locale, LoadedNamespaces<Schemas>>>;
 }
 
 export interface CreateTranslatorOptions<Prefix extends string | undefined = undefined> {
   readonly prefix?: Prefix;
+  /** Restrict resolution to the supplied payload, even on a warm server. */
+  readonly snapshot?: boolean;
+  readonly overrides?: readonly MessageTree[];
   readonly fallbackMessages?: Readonly<
     Record<string, Readonly<Record<string, MessageTree | undefined>> | undefined>
   >;
@@ -91,6 +94,29 @@ export interface I18nInstance<Locale extends string, Schemas extends Record<stri
   load<NS extends keyof Schemas & string = keyof Schemas & string>(
     locale: Locale,
     namespaces?: readonly NS[],
+    options?: LoadOptions,
+  ): Promise<I18nPayload<Locale, Schemas>>;
+  subscribe(listener: (event: I18nEvent<Locale>) => void): () => void;
+  invalidate(locale: Locale, namespaces?: readonly (keyof Schemas & string)[]): void;
+  getTranslator<NS extends keyof Schemas & string>(
+    locale: Locale,
+    namespace: NS,
+  ): Promise<Translator<Schemas[NS]>>;
+  getTranslator<NS extends keyof Schemas & string, P extends MessagePrefix<Schemas[NS]>>(
+    locale: Locale,
+    namespace: NS,
+    prefix: P,
+  ): Promise<Translator<LookupSubtree<Schemas[NS], P>>>;
+  translate<NS extends keyof Schemas & string, K extends MessageKey<Schemas[NS]>>(
+    locale: Locale,
+    namespace: NS,
+    key: K,
+    ...args: TranslatorArgs<LookupMessage<Schemas[NS], K>>
+  ): Promise<string>;
+  reload<NS extends keyof Schemas & string = keyof Schemas & string>(
+    locale: Locale,
+    namespaces?: readonly NS[],
+    options?: LoadOptions,
   ): Promise<I18nPayload<Locale, Schemas>>;
   /**
    * Fire-and-forget preloading (e.g. on hover/focus of a language menu item)
@@ -125,7 +151,10 @@ export interface I18nInstance<Locale extends string, Schemas extends Record<stri
   clearCache(): void;
 }
 
-interface BaseI18nOptions<Locale extends string, DefaultLocale extends Locale> {
+interface BaseI18nOptions<
+  Locale extends string,
+  DefaultLocale extends Locale,
+> extends LoadingPolicy<Locale> {
   readonly locales: readonly Locale[];
   readonly defaultLocale: DefaultLocale;
   readonly rtlLocales?: readonly string[];
@@ -147,10 +176,6 @@ interface BaseI18nOptions<Locale extends string, DefaultLocale extends Locale> {
   readonly fallbackLocales?: Partial<Record<Locale, readonly Locale[]>>;
   /** Load the fallback chain with each namespace. Defaults to eager for configured chains. */
   readonly fallbackLoading?: "cached" | "eager";
-  /** Additional attempts per failed lazy loader. Defaults to zero. */
-  readonly loadRetries?: number;
-  /** Called once after the last failed attempt, including background loads. */
-  readonly onLoadError?: (error: Error, info: LoadErrorInfo<Locale>) => void;
   /**
    * Optional callback invoked when a key cannot be found in the active or fallback catalogs.
    * Returning a string overrides the rendered fallback (defaults to the key itself).
@@ -165,7 +190,9 @@ interface BaseI18nOptions<Locale extends string, DefaultLocale extends Locale> {
 
 // Infer the literal return type of import(...).then(...) before validating it.
 // A contextual Promise<MessageTree> would erase all nested keys and ICU types.
-type LoaderInputs<Locale extends string> = Readonly<Record<Locale, unknown>>;
+type LoaderInputs<Locale extends string> = Readonly<
+  Record<Locale, MessageTree | ((context: LoaderContext) => unknown)>
+>;
 type NamespaceInputs<Locale extends string> = Readonly<Record<string, LoaderInputs<Locale>>>;
 
 export interface MultiNamespaceI18nOptions<
@@ -173,7 +200,7 @@ export interface MultiNamespaceI18nOptions<
   DefaultLocale extends Locale,
   Namespaces extends NamespaceInputs<Locale>,
 > extends BaseI18nOptions<Locale, DefaultLocale> {
-  readonly namespaces: Namespaces & (Namespaces extends NamespacesConfig<Locale> ? unknown : never);
+  readonly namespaces: Namespaces & NamespacesConfig<Locale>;
   readonly messages?: never;
 }
 
@@ -182,7 +209,7 @@ export interface SingleNamespaceI18nOptions<
   DefaultLocale extends Locale,
   Messages extends LoaderInputs<Locale>,
 > extends BaseI18nOptions<Locale, DefaultLocale> {
-  readonly messages: Messages & (Messages extends NamespaceLoaders<Locale> ? unknown : never);
+  readonly messages: Messages & NamespaceLoaders<Locale>;
   readonly namespaces?: never;
 }
 
@@ -213,27 +240,33 @@ export function createI18n<
 ): I18nInstance<Locale, Schemas> {
   const locales = options.locales;
   const defaultLocale = options.defaultLocale;
+  if (!locales.includes(defaultLocale))
+    throw new RangeError("defaultLocale must be a configured locale");
   const defaultTimeZone = options.timeZone;
   const formats = options.formats;
   const formatsKey = formats ? JSON.stringify(formats) : "";
   const fallbackLocales = options.fallbackLocales;
-  const retries = options.loadRetries ?? 0;
-  if (!Number.isSafeInteger(retries) || retries < 0) {
-    throw new RangeError("@voidmix/intl: loadRetries must be a non-negative integer");
-  }
   const onMissingKey = options.onMissingKey;
   const onError = options.onError;
   const localeSet = new Set<string>(locales);
   const rtlSet = createRtlSet(options.rtlLocales);
 
-  const namespaces: NamespacesConfig<Locale> =
-    options.namespaces ?? { default: options.messages };
+  const namespaces: NamespacesConfig<Locale> = options.namespaces ?? { default: options.messages };
 
   const namespaceNames = Object.keys(namespaces) as (keyof Schemas & string)[];
-  const cache = new Map<string, MessageTree>();
-  const inflight = new Map<string, Promise<MessageTree>>();
-
-  const cacheKey = (locale: string, ns: string) => `${locale}\0${ns}`;
+  const listeners = new Set<(event: I18nEvent<Locale>) => void>();
+  function emit(event: I18nEvent<Locale>) {
+    for (const listener of listeners) {
+      try {
+        const result: unknown = listener(event);
+        if (result) void Promise.resolve(result).catch(() => undefined);
+      } catch {
+        /* Observers cannot change translation results. */
+      }
+    }
+  }
+  const cache = createCatalogCache(options, findLoader, emit);
+  const getCached = cache.peek;
 
   function isLocale(value: unknown): value is Locale {
     return typeof value === "string" && localeSet.has(value);
@@ -245,6 +278,7 @@ export function createI18n<
 
   function handleError(error: unknown, info: FormatErrorInfo<Locale>): string {
     const err = error instanceof Error ? error : new Error(String(error));
+    emit({ type: "formatError", locale: info.locale, namespace: info.namespace, key: info.key });
     const override = onError?.(err, info);
     return typeof override === "string" ? override : info.template;
   }
@@ -252,17 +286,6 @@ export function createI18n<
   function findLoader(locale: Locale, namespace: string) {
     const loaders = Object.hasOwn(namespaces, namespace) ? namespaces[namespace] : undefined;
     return loaders && Object.hasOwn(loaders, locale) ? loaders[locale] : undefined;
-  }
-
-  function getCached<NS extends keyof Schemas & string>(
-    locale: Locale,
-    namespace: NS,
-  ): MessageTree | undefined {
-    const key = cacheKey(locale, namespace);
-    const existing = cache.get(key);
-    if (existing) return existing;
-    const loader = findLoader(locale, namespace);
-    return typeof loader === "function" ? undefined : loader;
   }
 
   function fallbackChain(locale: Locale): Locale[] {
@@ -281,72 +304,27 @@ export function createI18n<
 
   function isLoaded(locale: Locale, namespace: keyof Schemas & string) {
     return (
-      Boolean(getCached(locale, namespace)) &&
-      eagerFallbacks(locale).every((fb) => getCached(fb, namespace) !== undefined)
+      cache.fresh(locale, namespace) &&
+      eagerFallbacks(locale).every((fb) => cache.fresh(fb, namespace))
     );
-  }
-
-  async function loadSingle(locale: Locale, namespace: string): Promise<MessageTree> {
-    const key = cacheKey(locale, namespace);
-    const cached = cache.get(key);
-    if (cached) return cached;
-
-    const existingPromise = inflight.get(key);
-    if (existingPromise) return existingPromise;
-
-    const loader = findLoader(locale, namespace);
-    if (!loader) {
-      throw new Error(
-        `@voidmix/intl: missing loader for namespace "${namespace}" and locale "${locale}"`,
-      );
-    }
-
-    if (typeof loader !== "function") {
-      cache.set(key, loader);
-      return loader;
-    }
-
-    // Defer invocation so synchronous throws and retries share the same inflight entry.
-    const promise: Promise<MessageTree> = Promise.resolve().then(async () => {
-      try {
-        for (let attempt = 1; ; attempt++) {
-          try {
-            const catalog = await loader();
-            if (inflight.get(key) === promise) cache.set(key, catalog);
-            return catalog;
-          } catch (cause) {
-            if (inflight.get(key) !== promise) throw cause;
-            if (attempt <= retries) continue;
-            // A reporting hook may itself initiate a fresh load.
-            inflight.delete(key);
-            const error = cause instanceof Error ? cause : new Error(String(cause));
-            try {
-              await options.onLoadError?.(error, { locale, namespace, attempts: attempt });
-            } catch {
-              // Reporting failures must preserve the original loader rejection.
-            }
-            throw cause;
-          }
-        }
-      } finally {
-        if (inflight.get(key) === promise) inflight.delete(key);
-      }
-    });
-
-    inflight.set(key, promise);
-    return promise;
   }
 
   async function load<NS extends keyof Schemas & string = keyof Schemas & string>(
     locale: Locale,
     requested?: readonly NS[],
+    { signal }: LoadOptions = {},
+    force = false,
   ): Promise<I18nPayload<Locale, Schemas>> {
-    const targets: readonly string[] = requested ?? namespaceNames;
+    const targets =
+      requested && requested.length > 1 ? [...new Set(requested)] : (requested ?? namespaceNames);
     const fallbacks = eagerFallbacks(locale);
 
     async function loadCatalogs(language: Locale): Promise<LoadedNamespaces<Schemas>> {
       const entries = await Promise.all(
-        targets.map(async (ns) => [ns, await loadSingle(language, ns)] as const),
+        targets.map(
+          async (ns) =>
+            [ns, await cache.load(language, ns, force && language === locale, signal)] as const,
+        ),
       );
       return Object.fromEntries(entries) as LoadedNamespaces<Schemas>;
     }
@@ -355,6 +333,17 @@ export function createI18n<
       loadCatalogs(locale),
       Promise.all(fallbacks.map(async (fb) => [fb, await loadCatalogs(fb)] as const)),
     ]);
+    // Include already available fallbacks without starting additional requests.
+    if (!fallbacks.length) {
+      for (const fb of fallbackChain(locale)) {
+        const available = targets.flatMap((ns) => {
+          const tree = getCached(fb, ns);
+          return tree ? [[ns, tree] as const] : [];
+        });
+        if (available.length)
+          entries.push([fb, Object.fromEntries(available) as LoadedNamespaces<Schemas>]);
+      }
+    }
     return {
       locale,
       dir: getDir(locale),
@@ -379,12 +368,17 @@ export function createI18n<
 
   function prime(locale: Locale, loaded: LoadedNamespaces<Schemas>) {
     for (const [ns, catalog] of Object.entries(loaded)) {
-      if (catalog) {
-        const key = cacheKey(locale, ns);
-        inflight.delete(key);
-        cache.set(key, catalog);
-      }
+      if (catalog) cache.prime(locale, ns, catalog);
     }
+  }
+
+  async function getTranslator(locale: Locale, namespace: keyof Schemas & string, prefix?: string) {
+    const payload = await load(locale, [namespace]);
+    return createTranslator(locale, namespace, payload.messages, undefined, {
+      prefix,
+      snapshot: true,
+      fallbackMessages: payload.fallbackMessages,
+    });
   }
 
   function createTranslator(
@@ -395,19 +389,22 @@ export function createI18n<
     translatorOptions?: CreateTranslatorOptions<string | undefined>,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ): Translator<any> {
-    const primaryTree = messages[namespace] ?? getCached(locale, namespace);
+    const primaryTree =
+      messages[namespace] ??
+      (translatorOptions?.snapshot ? undefined : getCached(locale, namespace));
     const fallbacks: Array<{ locale: Locale; tree: MessageTree }> = [];
     for (const fb of fallbackChain(locale)) {
       const tree =
         (fb === defaultLocale ? fallbackMessages?.[namespace] : undefined) ??
         translatorOptions?.fallbackMessages?.[fb]?.[namespace] ??
-        getCached(fb, namespace);
+        (translatorOptions?.snapshot ? undefined : getCached(fb, namespace));
       if (tree) fallbacks.push({ locale: fb, tree });
     }
     if (locale === defaultLocale && fallbackMessages?.[namespace]) {
       fallbacks.push({ locale, tree: fallbackMessages[namespace]! });
     }
 
+    const layers = translatorOptions?.overrides;
     const prefix = translatorOptions?.prefix;
     const formatOpts: FormatOptions = {
       formats,
@@ -419,26 +416,42 @@ export function createI18n<
 
     const resolveLeaf = (key: string) => {
       const resolvedKey = fullKey(key);
+      if (layers)
+        for (const tree of layers) {
+          const value = lookupMessage(tree, resolvedKey);
+          if (value !== undefined) return { locale, template: value };
+        }
       const primary = lookupMessage(primaryTree, resolvedKey);
       if (primary !== undefined) return { locale, template: primary };
       for (const { locale: source, tree } of fallbacks) {
         const found = lookupMessage(tree, resolvedKey);
-        if (found !== undefined) return { locale: source, template: found };
+        if (found !== undefined) {
+          if (listeners.size)
+            emit({
+              type: "fallbackUsed",
+              locale,
+              namespace,
+              key: resolvedKey,
+              sourceLocale: source,
+            });
+          return { locale: source, template: found };
+        }
       }
       return undefined;
     };
 
     const t = ((key: string, params?: Readonly<Record<string, PrimitiveType>>): string => {
       const leaf = resolveLeaf(key);
-      const resolvedKey = fullKey(key);
       if (leaf === undefined) {
+        const resolvedKey = fullKey(key);
+        emit({ type: "missingKey", locale, namespace, key: resolvedKey });
         const override = onMissingKey?.({ locale, namespace, key: resolvedKey });
         return typeof override === "string" ? override : resolvedKey;
       }
       try {
         return formatMessage(leaf.locale, leaf.template, params, formatOpts);
       } catch (err) {
-        return handleError(err, { locale, namespace, key: resolvedKey, template: leaf.template });
+        return handleError(err, { locale, namespace, key: fullKey(key), template: leaf.template });
       }
     }) as unknown as Translator<MessageTree>;
 
@@ -461,15 +474,27 @@ export function createI18n<
     matchLocale: (tag) => matchLocale(tag, locales),
     getDir,
     load,
+    reload: (locale, namespaces, options) => load(locale, namespaces, options, true),
+    invalidate(locale, target = namespaceNames) {
+      for (const ns of target) cache.invalidate(locale, ns);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getTranslator: getTranslator as I18nInstance<Locale, Schemas>["getTranslator"],
+    async translate(locale, namespace, key, ...args) {
+      const t = await getTranslator(locale, namespace);
+      return (t as (...values: unknown[]) => string)(key, ...args);
+    },
     preload,
     getCached,
     isLoaded,
     prime,
     createTranslator: createTranslator as I18nInstance<Locale, Schemas>["createTranslator"],
     createFormatters: (locale, tz) => createIntlFormatters(locale, tz ?? defaultTimeZone),
-    clearCache: () => {
-      cache.clear();
-      inflight.clear();
-    },
+    clearCache: cache.clear,
   };
 }

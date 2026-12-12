@@ -65,28 +65,34 @@ export function parseAcceptLanguage<Locale extends string>(
   locales: readonly Locale[],
 ): Locale | undefined {
   if (!header) return undefined;
-  const candidates = header
-    .split(",")
-    .map((entry, index) => {
-      const [rawTag, ...params] = entry.trim().split(";");
-      const tag = rawTag?.trim() ?? "";
-      let q = 1;
-      for (const param of params) {
-        const [k, v] = param.trim().split("=");
-        if (k?.trim().toLowerCase() === "q" && v !== undefined) {
-          const parsed = Number.parseFloat(v.trim());
-          if (parsed >= 0 && parsed <= 1) {
-            q = parsed;
-          }
-        }
-      }
-      return { tag, q, index };
-    })
-    .filter((item) => item.tag.length > 0 && item.tag !== "*" && item.q > 0)
-    .sort((a, b) => (b.q !== a.q ? b.q - a.q : a.index - b.index));
-
-  for (const { tag } of candidates) {
-    const matched = matchLocale(tag, locales);
+  const ranges = header.split(",").flatMap((entry) => {
+    const match =
+      /^(\*|[a-z]{1,8}(?:-[a-z0-9]{1,8})*)(?:\s*;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(
+        entry.trim(),
+      );
+    return match ? [{ tag: match[1]!.toLowerCase(), q: Number(match[2] ?? 1) }] : [];
+  });
+  // A more specific range takes precedence, including explicit exclusions.
+  const preferences = locales.map((locale) => {
+    const name = locale.toLowerCase();
+    let best: (typeof ranges)[number] | undefined;
+    for (const range of ranges) {
+      if (range.tag !== "*" && name !== range.tag && !name.startsWith(range.tag + "-")) continue;
+      if (!best || best.tag === "*" || range.tag.length > best.tag.length) best = range;
+    }
+    return best;
+  });
+  for (const { tag, q } of ranges.sort((a, b) => b.q - a.q)) {
+    if (!q || tag === "*") continue;
+    const matched = matchLocale(
+      tag,
+      locales.filter((_, index) => {
+        const specific = preferences[index];
+        if (!specific) return true;
+        if (!specific.q) return false;
+        return !specific.tag.startsWith(tag + "-") || specific.q >= q;
+      }),
+    );
     if (matched) return matched;
   }
   return undefined;
@@ -232,10 +238,14 @@ export function resolveRequestLocale<Locale extends string>(
   options: ResolveRequestLocaleOptions<Locale>,
 ): ResolvedRequestLocale<Locale> {
   const pathname = new URL(request.url, "http://localhost").pathname;
-  const path = options.extractPathLocale && pathLocale(options.extractPathLocale(pathname), options.locales);
+  const path =
+    options.extractPathLocale && pathLocale(options.extractPathLocale(pathname), options.locales);
   const { locale, source } = path
     ? { locale: path, source: "path" as const }
-    : negotiate(request.headers, options) ?? { locale: options.defaultLocale, source: "default" as const };
+    : (negotiate(request.headers, options) ?? {
+        locale: options.defaultLocale,
+        source: "default" as const,
+      });
 
   return {
     locale,

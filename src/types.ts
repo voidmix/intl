@@ -89,9 +89,23 @@ export type LocaleMessages<Base extends MessageTree> = {
       : never;
 };
 
-export type MessageLoader<T = MessageTree> = T | (() => T | Promise<T>);
+export interface LoaderContext {
+  readonly locale: string;
+  readonly namespace: string;
+  readonly signal: AbortSignal;
+  readonly attempt: number;
+}
 
-export type UnwrapMessageLoader<L> = L extends () => infer R
+export type MessageLoader<T = MessageTree> = T | ((context: LoaderContext) => T | Promise<T>);
+
+export type CatalogOverrides<T extends MessageTree> = {
+  readonly [K in keyof T]?: T[K] extends MessageTree ? CatalogOverrides<T[K]> : string;
+};
+export type MessageOverrides<S extends Record<string, MessageTree>> = {
+  readonly [NS in keyof S]?: CatalogOverrides<S[NS]>;
+};
+
+export type UnwrapMessageLoader<L> = L extends (context: LoaderContext) => infer R
   ? Awaited<R> extends MessageTree
     ? Awaited<R>
     : never

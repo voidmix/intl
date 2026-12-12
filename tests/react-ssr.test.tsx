@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { act, useState, type ReactNode } from "react";
+import { act, Suspense, useState, type ReactNode } from "react";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { createI18n } from "../src/core";
@@ -253,6 +253,145 @@ describe("React 19 SSR & interactive multi-language switching", () => {
         root.unmount();
       });
       await win.happyDOM.close();
+    });
+
+    test("cached fallback snapshots render identically on a warm server and a cold client", async () => {
+      const options = {
+        locales: ["en", "zh"],
+        defaultLocale: "en",
+        messages: {
+          en: async () => ({ save: "Save" }),
+          zh: async () => ({}),
+        },
+      } as const;
+      const server = createI18n(options);
+      const client = createI18n(options);
+      await server.load("en");
+      const payload = await server.load("zh");
+      function tree(app: typeof server, include = true) {
+        const r = createReactI18n(app);
+        function View() {
+          return <p>{r.useTranslations()("save")}</p>;
+        }
+        return (
+          <r.I18nProvider
+            i18n={app}
+            initialLocale="zh"
+            initialMessages={payload.messages}
+            initialFallbackMessages={include ? payload.fallbackMessages : undefined}
+          >
+            <View />
+          </r.I18nProvider>
+        );
+      }
+      expect(renderToString(tree(server, false))).toBe(renderToString(tree(client, false)));
+      await act(async () => root.unmount());
+      container.innerHTML = renderToString(tree(server));
+      const errors: unknown[] = [];
+      await act(async () => {
+        root = hydrateRoot(container, tree(client), { onRecoverableError: (e) => errors.push(e) });
+      });
+      expect(container.textContent).toBe("Save");
+      expect(errors).toEqual([]);
+      expect(client.getCached("en", "default")).toBeUndefined();
+    });
+
+    test("partial nested overrides shadow provider strings without replacing siblings", async () => {
+      const app = createI18n({
+        locales: ["en"],
+        defaultLocale: "en",
+        messages: { en: { nav: { home: "Home", next: "Next", back: "Back" } } },
+      });
+      const r = createReactI18n(app);
+      function View() {
+        const t = r.useTranslations("default", "nav");
+        return <span>{[t("home"), t("next"), t("back")].join("/")}</span>;
+      }
+      await render(
+        <r.I18nProvider
+          i18n={app}
+          overrides={{ default: { nav: { home: "Root", next: "Forward" } } }}
+        >
+          <r.NamespaceProvider namespace="default" overrides={{ nav: { home: "Route" } }}>
+            <View />
+          </r.NamespaceProvider>
+          <View />
+        </r.I18nProvider>,
+      );
+      expect(container.textContent).toBe("Route/Forward/BackRoot/Forward/Back");
+      expect(await app.translate("en", "default", "nav.home")).toBe("Home");
+    });
+
+    test("namespace failures can retry and reload live without remounting", async () => {
+      let count = 0;
+      const app = createI18n({
+        locales: ["en"],
+        defaultLocale: "en",
+        messages: {
+          en: async () => {
+            if (++count === 1) throw new Error("offline");
+            return { value: String(count) };
+          },
+        },
+      });
+      const r = createReactI18n(app);
+      let retry!: () => Promise<void>;
+      function View() {
+        const state = r.useI18n();
+        retry = state.retry;
+        return <p>{state.error?.message ?? (state.isLoading ? "Loading" : state.t("value"))}</p>;
+      }
+      await render(
+        <r.I18nProvider i18n={app}>
+          <View />
+        </r.I18nProvider>,
+      );
+      expect(container.textContent).toBe("offline");
+      await act(async () => {
+        await retry();
+      });
+      expect(container.textContent).toBe("2");
+      await act(async () => {
+        await app.reload("en");
+      });
+      expect(container.textContent).toBe("3");
+      await act(async () => {
+        app.invalidate("en");
+      });
+      expect(container.textContent).toBe("4");
+    });
+
+    test("Suspense shares one lazy request and preserves the typed namespace", async () => {
+      let calls = 0;
+      let finish!: (tree: { title: string }) => void;
+      const app = createI18n({
+        locales: ["en"],
+        defaultLocale: "en",
+        messages: {
+          en: () => {
+            calls++;
+            return new Promise<{ title: string }>((resolve) => (finish = resolve));
+          },
+        },
+      });
+      const r = createReactI18n(app);
+      function View() {
+        return <p>{r.useSuspenseTranslations()("title")}</p>;
+      }
+      await render(
+        <r.I18nProvider i18n={app}>
+          <Suspense fallback="Pending">
+            <View />
+            <View />
+          </Suspense>
+        </r.I18nProvider>,
+      );
+      expect(container.textContent).toBe("Pending");
+      await act(async () => {
+        finish({ title: "Done" });
+      });
+      expect(container.textContent).toBe("DoneDone");
+      expect(calls).toBe(1);
     });
 
     test("route fallbacks hydrate with a cold cache without reloading the catalog", async () => {

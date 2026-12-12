@@ -39,6 +39,7 @@ const relativeTimeFormatCache = createLruCache<Intl.RelativeTimeFormat>(MAX_INTL
 const listFormatCache = createLruCache<Intl.ListFormat>(MAX_INTL_CACHE_SIZE);
 const messageFormatCache = createLruCache<IntlMessageFormat>(MAX_MESSAGE_CACHE_SIZE);
 
+const immutableKeys = new WeakMap<object, string>();
 function stableOptionsKey(locales: Intl.LocalesArgument, options?: object): string {
   const loc = Array.isArray(locales)
     ? locales.map(String).join(",")
@@ -46,11 +47,15 @@ function stableOptionsKey(locales: Intl.LocalesArgument, options?: object): stri
       ? String(locales)
       : "";
   if (!options) return loc;
+  const cached = immutableKeys.get(options);
+  if (cached !== undefined) return loc + cached;
   const entries = Object.entries(options)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  if (entries.length === 0) return loc;
-  return `${loc}\0${JSON.stringify(entries)}`;
+  const suffix = entries.length ? "\0" + JSON.stringify(entries) : "";
+  if (Object.isFrozen(options) && entries.every(([, value]) => typeof value !== "object"))
+    immutableKeys.set(options, suffix);
+  return loc + suffix;
 }
 
 function createSharedIcuFormatters(defaultTimeZone?: string): Formatters {
@@ -63,9 +68,7 @@ function createSharedIcuFormatters(defaultTimeZone?: string): Formatters {
     },
     getDateTimeFormat(locales, opts) {
       const mergedOpts =
-        defaultTimeZone && !opts?.timeZone
-          ? { ...opts, timeZone: defaultTimeZone }
-          : opts;
+        defaultTimeZone && !opts?.timeZone ? { ...opts, timeZone: defaultTimeZone } : opts;
       return dateTimeFormatCache.getOrCreate(
         stableOptionsKey(locales, mergedOpts),
         () => new Intl.DateTimeFormat(locales, mergedOpts),
@@ -93,13 +96,16 @@ export function lookupMessage(tree: MessageTree | undefined, key: string): Messa
     if (typeof direct === "string") return direct;
   }
 
-  const segments = key.split(".");
   let current: unknown = tree;
-  for (const segment of segments) {
-    if (!current || typeof current !== "object" || !Object.hasOwn(current, segment)) {
+  let start = 0;
+  while (true) {
+    const end = key.indexOf(".", start);
+    const segment = end === -1 ? key.slice(start) : key.slice(start, end);
+    if (!current || typeof current !== "object" || !Object.hasOwn(current, segment))
       return undefined;
-    }
     current = (current as Record<string, unknown>)[segment];
+    if (end === -1) break;
+    start = end + 1;
   }
   return typeof current === "string" ? current : undefined;
 }
@@ -110,22 +116,48 @@ export interface FormatOptions {
   readonly timeZone?: string;
 }
 
-function getCompiledMessage(
+export interface PrecompiledMessage {
+  locale: string;
+  template: string;
+  rich: boolean;
+  ast: ReturnType<IntlMessageFormat["getAst"]>;
+}
+
+/** JSON-serializable ICU AST. Precompile separately for plain and rich rendering. */
+export function precompileMessage(
   locale: string,
   template: string,
+  rich = false,
+): PrecompiledMessage {
+  const ast = new IntlMessageFormat(template, locale, undefined, { ignoreTag: !rich }).getAst();
+  return { locale, template, rich, ast };
+}
+
+function getCompiledMessage(
+  locale: string,
+  input: string | PrecompiledMessage,
   ignoreTag: boolean,
   options?: FormatOptions,
 ): IntlMessageFormat {
-  const formatsKey = options?.formatsKey ?? (options?.formats ? JSON.stringify(options.formats) : "");
+  if (typeof input !== "string" && (input.locale !== locale || input.rich === ignoreTag))
+    throw new TypeError("Precompiled ICU locale or rendering mode mismatch");
+  const template = typeof input === "string" ? input : input.template;
+  const formatsKey =
+    options?.formatsKey ?? (options?.formats ? JSON.stringify(options.formats) : "");
   const tz = options?.timeZone ?? "";
   const cacheKey = `${locale}\0${ignoreTag ? "1" : "0"}\0${tz}\0${formatsKey}\0${template}`;
   return messageFormatCache.getOrCreate(
     cacheKey,
     () =>
-      new IntlMessageFormat(template, locale, options?.formats, {
-        ignoreTag,
-        formatters: getSharedIcuFormatters(options?.timeZone),
-      }),
+      new IntlMessageFormat(
+        typeof input === "string" ? input : input.ast,
+        locale,
+        options?.formats,
+        {
+          ignoreTag,
+          formatters: getSharedIcuFormatters(options?.timeZone),
+        },
+      ),
   );
 }
 
@@ -139,11 +171,11 @@ const RICH_ICU_SYNTAX = /[{}<>]|''|'[{}\#<>]/;
  */
 export function formatMessage(
   locale: string,
-  template: MessageLeaf,
+  template: MessageLeaf | PrecompiledMessage,
   params?: Readonly<Record<string, PrimitiveType>>,
   options?: FormatOptions,
 ): string {
-  if (!PLAIN_ICU_SYNTAX.test(template)) {
+  if (typeof template === "string" && !PLAIN_ICU_SYNTAX.test(template)) {
     return template;
   }
   const compiled = getCompiledMessage(locale, template, true, options);
@@ -157,51 +189,162 @@ export function formatMessage(
  */
 export function formatRichMessage<Node>(
   locale: string,
-  template: MessageLeaf,
+  template: MessageLeaf | PrecompiledMessage,
   values: Readonly<Record<string, PrimitiveType | Node | FormatXMLElementFn<Node>>>,
   options?: FormatOptions,
 ): string | Node | Array<string | Node> {
-  if (!RICH_ICU_SYNTAX.test(template)) {
+  if (typeof template === "string" && !RICH_ICU_SYNTAX.test(template)) {
     return template;
   }
   const compiled = getCompiledMessage(locale, template, false, options);
   return compiled.format<Node>(values);
 }
 
-export interface IntlFormatters {
-  number(value: number, options?: Intl.NumberFormatOptions): string;
-  date(value: Date | number | string, options?: Intl.DateTimeFormatOptions): string;
-  relativeTime(
+type Instant = Date | number | string;
+type DurationUnit =
+  | "year"
+  | "month"
+  | "week"
+  | "day"
+  | "hour"
+  | "minute"
+  | "second"
+  | "millisecond"
+  | "microsecond"
+  | "nanosecond";
+export type Duration = Partial<Record<`${DurationUnit}s`, number>>;
+export interface DurationOptions {
+  style?: "long" | "short" | "narrow" | "digital";
+  fractionalDigits?: number;
+}
+type NativeDuration = { format(value: Duration): string };
+const durationCache = createLruCache<NativeDuration>(MAX_INTL_CACHE_SIZE);
+const namesCache = createLruCache<Intl.DisplayNames>(MAX_INTL_CACHE_SIZE);
+const periods = [
+  ["year", 365 * 86400],
+  ["month", 30 * 86400],
+  ["week", 7 * 86400],
+  ["day", 86400],
+  ["hour", 3600],
+  ["minute", 60],
+  ["second", 1],
+] as const;
+const asDate = (v: Instant) => (v instanceof Date ? v : new Date(v));
+export type IntlFormatters = ReturnType<typeof createIntlFormatters>;
+
+export function createIntlFormatters(locale: string, defaultTimeZone?: string) {
+  const shared = getSharedIcuFormatters(defaultTimeZone);
+  const number = (value: number, options?: Intl.NumberFormatOptions) =>
+    shared.getNumberFormat(locale, options).format(value);
+  const relativeTime = (
     value: number,
     unit: Intl.RelativeTimeFormatUnit,
     options?: Intl.RelativeTimeFormatOptions,
-  ): string;
-  list(values: Iterable<string>, options?: Intl.ListFormatOptions): string;
-}
-
-export function createIntlFormatters(locale: string, defaultTimeZone?: string): IntlFormatters {
-  const shared = getSharedIcuFormatters(defaultTimeZone);
-  return {
-    number(value, options) {
-      return shared.getNumberFormat(locale, options).format(value);
-    },
-    date(value, options) {
-      const date = value instanceof Date ? value : new Date(value);
-      return shared.getDateTimeFormat(locale, options).format(date);
-    },
-    relativeTime(value, unit, options) {
-      const formatter = relativeTimeFormatCache.getOrCreate(
+  ) =>
+    relativeTimeFormatCache
+      .getOrCreate(
         stableOptionsKey(locale, options),
         () => new Intl.RelativeTimeFormat(locale, options),
-      );
-      return formatter.format(value, unit);
+      )
+      .format(value, unit);
+  const list = (values: Iterable<string>, options?: Intl.ListFormatOptions) =>
+    listFormatCache
+      .getOrCreate(stableOptionsKey(locale, options), () => new Intl.ListFormat(locale, options))
+      .format(values);
+  return {
+    number,
+    list,
+    relativeTime,
+    currency: (value: number, currency: string, options?: Intl.NumberFormatOptions) =>
+      number(value, { ...options, style: "currency", currency }),
+    percent: (value: number, options?: Intl.NumberFormatOptions) =>
+      number(value, { ...options, style: "percent" }),
+    compact: (value: number, options?: Intl.NumberFormatOptions) =>
+      number(value, { ...options, notation: "compact" }),
+    unit: (value: number, unit: string, options?: Intl.NumberFormatOptions) =>
+      number(value, { ...options, style: "unit", unit }),
+    numberToParts: (value: number, options?: Intl.NumberFormatOptions) =>
+      shared.getNumberFormat(locale, options).formatToParts(value),
+    date: (value: Instant, options?: Intl.DateTimeFormatOptions) =>
+      shared.getDateTimeFormat(locale, options).format(asDate(value)),
+    dateToParts: (value: Instant, options?: Intl.DateTimeFormatOptions) =>
+      shared.getDateTimeFormat(locale, options).formatToParts(asDate(value)),
+    numberRange(start: number, end: number, options?: Intl.NumberFormatOptions) {
+      const fmt = shared.getNumberFormat(locale, options) as Intl.NumberFormat & {
+        formatRange?(a: number, b: number): string;
+      };
+      return fmt.formatRange?.(start, end) ?? `${fmt.format(start)}–${fmt.format(end)}`;
     },
-    list(values, options) {
-      const formatter = listFormatCache.getOrCreate(
-        stableOptionsKey(locale, options),
-        () => new Intl.ListFormat(locale, options),
+    dateRange(start: Instant, end: Instant, options?: Intl.DateTimeFormatOptions) {
+      const fmt = shared.getDateTimeFormat(locale, options);
+      const a = asDate(start),
+        b = asDate(end);
+      return fmt.formatRange?.(a, b) ?? `${fmt.format(a)}–${fmt.format(b)}`;
+    },
+    relative(
+      value: Instant,
+      { now = Date.now(), ...options }: Intl.RelativeTimeFormatOptions & { now?: Instant } = {},
+    ) {
+      const delta = (asDate(value).getTime() - asDate(now).getTime()) / 1000;
+      const [unit, seconds] = periods.find(([, size]) => Math.abs(delta) >= size) ?? periods[6];
+      return relativeTime(Math.sign(delta) * Math.round(Math.abs(delta) / seconds), unit, options);
+    },
+    plural: (value: number, options?: Intl.PluralRulesOptions) =>
+      shared.getPluralRules(locale, options).select(value),
+    displayName(
+      code: string,
+      type: Intl.DisplayNamesOptions["type"],
+      options?: Omit<Intl.DisplayNamesOptions, "type">,
+    ) {
+      if (!Intl.DisplayNames) return code;
+      const opts = { ...options, type };
+      return (
+        namesCache
+          .getOrCreate(stableOptionsKey(locale, opts), () => new Intl.DisplayNames(locale, opts))
+          .of(code) ?? code
       );
-      return formatter.format(values);
+    },
+    duration(value: Duration, options: DurationOptions = {}) {
+      const Native = (
+        Intl as {
+          DurationFormat?: new (locale: string, options: DurationOptions) => NativeDuration;
+        }
+      ).DurationFormat;
+      if (Native)
+        return durationCache
+          .getOrCreate(stableOptionsKey(locale, options), () => new Native(locale, options))
+          .format(value);
+      // Older engines lack DurationFormat. Fall back to a localized unit list.
+      const parts: string[] = [];
+      for (const unit of [
+        "year",
+        "month",
+        "week",
+        "day",
+        "hour",
+        "minute",
+        "second",
+        "millisecond",
+        "microsecond",
+        "nanosecond",
+      ] as const) {
+        const amount = value[`${unit}s`];
+        if (!amount) continue;
+        if (unit === "microsecond" || unit === "nanosecond") {
+          parts.push(number(amount) + (unit === "microsecond" ? " μs" : " ns"));
+        } else {
+          parts.push(
+            number(amount, {
+              style: "unit",
+              unit,
+              unitDisplay: options.style === "digital" ? "short" : options.style,
+            }),
+          );
+        }
+      }
+      return parts.length
+        ? list(parts, { type: "unit" })
+        : number(0, { style: "unit", unit: "second" });
     },
   };
 }

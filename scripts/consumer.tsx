@@ -1,3 +1,6 @@
+import { createIntlFormatters, precompileMessage, formatMessage } from "@voidmix/intl/format";
+import { pseudoLocalize } from "@voidmix/intl/testing";
+import { httpLoader } from "@voidmix/intl/loader";
 import { strict as assert } from "node:assert";
 import { renderToString } from "react-dom/server";
 import { createReactI18n, detectClientLocaleAsync } from "@voidmix/intl";
@@ -51,3 +54,34 @@ assert.equal(
   ),
   "<p>上限 3</p>",
 );
+
+assert.equal(await i18n.translate("zh", "default", "errors.limit", { n: 4 }), "上限 4");
+const scoped = await i18n.getTranslator("en", "default", "errors");
+assert.equal(scoped("limit", { n: 3 }), "Limit 3");
+assert.equal(createIntlFormatters("en").percent(0.5), "50%");
+assert.match(pseudoLocalize(en).errors.limit, /\{n, number\}/);
+assert.equal(formatMessage("en", precompileMessage("en", "Hi {x}"), { x: "A" }), "Hi A");
+const remote = createI18n({
+  locales: ["en"],
+  defaultLocale: "en",
+  messages: {
+    en: httpLoader("https://example.invalid/en", {
+      fetch: async () => Response.json(en),
+      validate: (tree) => {
+        assert.deepEqual(tree, en);
+        return en;
+      },
+    }),
+  },
+});
+assert.equal(await remote.translate("en", "default", "errors.unknown"), "Oops");
+if (false) {
+  const view = (
+    // @ts-expect-error invalid localized override
+    <I18nProvider i18n={i18n} overrides={{ default: { errors: { missing: "No" } } }}>
+      x
+    </I18nProvider>
+  );
+  // @ts-expect-error missing argument
+  await remote.translate("en", "default", "errors.limit");
+}

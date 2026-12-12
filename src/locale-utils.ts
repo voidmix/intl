@@ -6,12 +6,10 @@ const RTL_LANGS = new Set([
   "ckb",
   "dv",
   "fa",
-  "ha",
   "he",
   "iw",
   "khw",
   "ks",
-  "ku",
   "ps",
   "sd",
   "ug",
@@ -26,7 +24,14 @@ export function createRtlSet(locales?: readonly string[]) {
 export function getDirection(locale: string, rtlLocales?: ReadonlySet<string>): Direction {
   const normalized = locale.toLowerCase();
   if (rtlLocales?.has(normalized)) return "rtl";
-  const base = normalized.split(/[-_]/)[0] ?? normalized;
+  const [base = "", script] = normalized.split(/[-_]/);
+  if (script && /^[a-z]{4}$/.test(script)) {
+    return /^(arab|hebr|thaa|nkoo|adlm|rohg|syrc|samr|mand|yezi|mend|sogd|sogo|armi|phnx|khar|lydi|prti|phli|phlp|avst|chrs|elym|hung|merc|mero|narb|sarb|nbat|palm|hatr|orkh|ougr)$/.test(
+      script,
+    )
+      ? "rtl"
+      : "ltr";
+  }
   if (rtlLocales?.has(base)) return "rtl";
   return RTL_LANGS.has(base) ? "rtl" : "ltr";
 }

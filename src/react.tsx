@@ -31,6 +31,8 @@ import type {
   MessageKey,
   MessagePrefix,
   MessageTree,
+  MessageOverrides,
+  CatalogOverrides,
   RichRenderer,
   RichRenderers,
   Translator,
@@ -223,6 +225,7 @@ interface InternalStateValue {
   store: ReturnType<typeof createCatalogStore>;
   fallbacks?: CreateTranslatorOptions["fallbackMessages"];
   overrides?: Record<string, MessageTree>;
+  layers?: readonly LoadedNamespaces<Record<string, MessageTree>>[];
   setLocale: (locale: string) => Promise<void>;
   registerNamespace: (namespace: string) => () => void;
 }
@@ -269,36 +272,108 @@ async function persistLocale(
 
 // This store belongs to one provider and one locale. Server and route payloads
 // never enter the shared loader cache. Notify only readers of a changed catalog.
+interface Snapshot {
+  catalog?: MessageTree;
+  error?: Error;
+  fallbacks?: CreateTranslatorOptions["fallbackMessages"];
+  isolated?: boolean;
+}
+const empty: Snapshot = {};
+
 function createCatalogStore(
   i18n: I18nInstance<any, any>,
   locale: string,
-  initial: LoadedNamespaces<Record<string, MessageTree>>,
+  initial?: LoadedNamespaces<Record<string, MessageTree>>,
+  seededFallbacks?: Snapshot["fallbacks"],
 ) {
-  const catalogs = new Map(Object.entries(initial));
+  const snapshots = new Map<string, Snapshot>();
+  const requests = new Map<string, Promise<void>>();
   const listeners = new Map<string, Set<() => void>>();
   for (const ns of i18n.namespaceNames) {
-    if (!catalogs.get(ns) && i18n.isLoaded(locale, ns))
-      catalogs.set(ns, i18n.getCached(locale, ns));
+    const seed = initial?.[ns];
+    if (seed) snapshots.set(ns, { catalog: seed, isolated: true, fallbacks: seededFallbacks });
+    else if (initial === undefined && i18n.isLoaded(locale, ns))
+      snapshots.set(ns, { catalog: i18n.getCached(locale, ns) });
   }
-  const read = (ns: string) => catalogs.get(ns);
+  const read = (ns: string) => snapshots.get(ns) ?? empty;
+  function set(ns: string, snapshot: Snapshot) {
+    snapshots.set(ns, snapshot);
+    listeners.get(ns)?.forEach((notify) => notify());
+  }
+  function ensure(ns: string, retry = false): Promise<void> {
+    const active = requests.get(ns);
+    if (active) return active;
+    if (!retry && (read(ns).catalog || read(ns).error)) return Promise.resolve();
+    const job = i18n
+      .load(locale, [ns])
+      .then(
+        ({ messages, fallbackMessages }) => {
+          if (requests.get(ns) === job)
+            set(ns, { catalog: messages[ns], fallbacks: fallbackMessages, isolated: true });
+        },
+        (error: unknown) => {
+          if (requests.get(ns) === job)
+            set(ns, {
+              ...read(ns),
+              error: error instanceof Error ? error : new Error(String(error)),
+            });
+        },
+      )
+      .finally(() => {
+        if (requests.get(ns) === job) requests.delete(ns);
+      });
+    requests.set(ns, job);
+    if (retry) set(ns, { ...read(ns), error: undefined });
+    return job;
+  }
+  let unsubscribe: (() => void) | undefined;
+  function connect() {
+    return i18n.subscribe((event) => {
+      const { namespace: ns } = event;
+      if (!listeners.has(ns)) return;
+      const previous = read(ns);
+      if (event.locale !== locale) {
+        if (event.type !== "catalogUpdated" || !event.refresh) return;
+        const fb = previous.fallbacks?.[event.locale];
+        if (fb?.[ns]) {
+          set(ns, {
+            ...previous,
+            fallbacks: {
+              ...previous.fallbacks,
+              [event.locale]: { ...fb, [ns]: i18n.getCached(event.locale, ns) },
+            },
+          });
+        } else if (!previous.isolated) set(ns, { ...previous });
+        return;
+      }
+      if (event.type === "invalidated") {
+        requests.delete(ns);
+        set(ns, empty);
+        void ensure(ns);
+      } else if (event.type === "catalogUpdated" && event.refresh) {
+        const catalog = i18n.getCached(locale, ns);
+        if (!catalog) return;
+        requests.delete(ns);
+        set(ns, { ...previous, catalog, error: undefined });
+      }
+    });
+  }
   return {
     read,
+    ensure,
     subscribe(ns: string, listener: () => void) {
+      unsubscribe ??= connect();
       const set = listeners.get(ns) ?? new Set();
       listeners.set(ns, set);
       set.add(listener);
       return () => {
         set.delete(listener);
         if (!set.size) listeners.delete(ns);
+        if (!listeners.size) {
+          unsubscribe?.();
+          unsubscribe = undefined;
+        }
       };
-    },
-    async ensure(ns: string) {
-      if (read(ns)) return;
-      const { messages } = await i18n.load(locale, [ns]);
-      const catalog = messages[ns];
-      if (!catalog || catalogs.get(ns) === catalog) return;
-      catalogs.set(ns, catalog);
-      listeners.get(ns)?.forEach((notify) => notify());
     },
   };
 }
@@ -315,6 +390,8 @@ export interface I18nProviderProps<
    * Pass initialFallbackMessages alongside eager fallback payloads.
    */
   initialMessages?: LoadedNamespaces<Schemas>;
+  /** Partial, provider-local replacement strings, scoped to the active language. */
+  overrides?: MessageOverrides<Schemas>;
   initialFallbackMessages?: I18nPayload<Locale, Schemas>["fallbackMessages"];
   /**
    * Optional per-provider IANA time zone (overrides `i18n.timeZone`) for SSR-consistent
@@ -344,6 +421,7 @@ export function I18nProvider<Locale extends string, Schemas extends Record<strin
   i18n,
   initialLocale,
   initialMessages,
+  overrides,
   initialFallbackMessages,
   timeZone,
   storageKey = DEFAULT_LOCALE_STORAGE_KEY,
@@ -381,9 +459,10 @@ export function I18nProvider<Locale extends string, Schemas extends Record<strin
 
   const fromLoader = state.locale === startLocale && initialMessages !== undefined;
   const seed = fromLoader ? initialMessages : state.messages;
+  const seedFallbacks = fromLoader ? initialFallbackMessages : state.fallbacks;
   const store = useMemo(
-    () => createCatalogStore(i18n, state.locale, seed ?? {}),
-    [i18n, state.locale, seed],
+    () => createCatalogStore(i18n, state.locale, seed, seedFallbacks),
+    [i18n, state.locale, seed, seedFallbacks],
   );
   const [isLoading, setIsLoading] = useState(false);
   const active = useRef(new Map<string, number>());
@@ -483,18 +562,28 @@ export function I18nProvider<Locale extends string, Schemas extends Record<strin
     return () => window.removeEventListener("storage", onStorage);
   }, [setLocale, storage, storageAdapter, storageKey, syncTabs]);
 
-  const fallbacks = fromLoader ? initialFallbackMessages : state.fallbacks;
+  const fallbacks = seedFallbacks;
   const stateValue = useMemo<InternalStateValue>(
     () => ({
       locale: state.locale,
       dir: i18n.getDir(state.locale),
       timeZone: effectiveTimeZone,
       store,
+      layers: overrides ? [overrides as LoadedNamespaces<Schemas>] : undefined,
       fallbacks,
       setLocale,
       registerNamespace,
     }),
-    [effectiveTimeZone, fallbacks, i18n, registerNamespace, setLocale, state.locale, store],
+    [
+      effectiveTimeZone,
+      fallbacks,
+      overrides,
+      i18n,
+      registerNamespace,
+      setLocale,
+      state.locale,
+      store,
+    ],
   );
 
   return createElement(
@@ -513,6 +602,7 @@ export function I18nNamespaceProvider({
   namespace,
   locale,
   messages,
+  overrides,
   fallbackMessages,
   children,
 }: {
@@ -520,6 +610,7 @@ export function I18nNamespaceProvider({
   /** Locale that `messages` belongs to. Defaults to the provider's locale at mount time. */
   locale?: string;
   messages?: MessageTree;
+  overrides?: MessageTree;
   fallbackMessages?: CreateTranslatorOptions["fallbackMessages"];
   children: ReactNode;
 }) {
@@ -532,9 +623,9 @@ export function I18nNamespaceProvider({
   const matches = (locale ?? mountedLocale.current) === ctx.locale;
   const local = matches ? messages : undefined;
   const scoped = useMemo<InternalStateValue>(() => {
-    if (!local) return ctx;
+    if (!local && !overrides) return ctx;
     let fallbacks = ctx.fallbacks;
-    if (fallbackMessages) {
+    if (local && fallbackMessages) {
       const merged = { ...fallbacks };
       for (const [language, catalogs] of Object.entries(fallbackMessages)) {
         const tree = catalogs?.[namespace];
@@ -542,8 +633,16 @@ export function I18nNamespaceProvider({
       }
       fallbacks = merged;
     }
-    return { ...ctx, fallbacks, overrides: { ...ctx.overrides, [namespace]: local } };
-  }, [ctx, local, namespace, fallbackMessages]);
+    return {
+      ...ctx,
+      fallbacks,
+      overrides: local ? { ...ctx.overrides, [namespace]: local } : ctx.overrides,
+      layers:
+        overrides && (locale === undefined || matches)
+          ? [{ [namespace]: overrides }, ...(ctx.layers ?? [])]
+          : ctx.layers,
+    };
+  }, [ctx, local, namespace, fallbackMessages, overrides, locale, matches]);
 
   useCatalog(scoped, namespace);
   return createElement(I18nStateContext.Provider, { value: scoped }, children);
@@ -552,15 +651,27 @@ export function I18nNamespaceProvider({
 function useCatalog(ctx: InternalStateValue, ns: string) {
   const { store, registerNamespace, overrides } = ctx;
   const local = overrides?.[ns];
-  const subscribe = useCallback((notify: () => void) => store.subscribe(ns, notify), [store, ns]);
-  const getSnapshot = useCallback(() => local ?? store.read(ns), [local, store, ns]);
-  const catalog = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const subscribe = useCallback(
+    (notify: () => void) => (local ? () => {} : store.subscribe(ns, notify)),
+    [store, ns, local],
+  );
+  const getSnapshot = useCallback(() => store.read(ns), [store, ns]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useEffect(() => {
     const unregister = registerNamespace(ns);
-    if (!local) void store.ensure(ns).catch(() => undefined);
+    if (!local) void store.ensure(ns);
     return unregister;
   }, [local, ns, registerNamespace, store]);
-  return catalog;
+  return useMemo<Snapshot>(
+    () => (local ? { catalog: local, isolated: true } : snapshot),
+    [local, snapshot],
+  );
+}
+
+export interface NamespaceStatus {
+  readonly isReady: boolean;
+  readonly error?: Error;
+  readonly retry: () => Promise<void>;
 }
 
 function useInternalI18n(): InternalStateValue {
@@ -617,19 +728,29 @@ export function createReactI18n<Locale extends string, Schemas extends Record<st
   >(namespace: NS, prefix: Prefix): RichTranslator<LookupSubtree<Schemas[NS], Prefix>>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   function useTranslations(namespace?: string, prefix?: string): RichTranslator<any> {
+    return useTranslationState(namespace ?? "default", prefix).t;
+  }
+
+  function useTranslationState(ns: string, prefix?: string) {
     const ctx = useInternalI18n();
-    const ns = namespace ?? "default";
+    const snapshot = useCatalog(ctx, ns);
+    const { catalog, isolated, error, fallbacks } = snapshot;
+    const retry = useCallback(() => ctx.store.ensure(ns, true), [ctx.store, ns]);
 
-    const catalog = useCatalog(ctx, ns);
-
-    return useMemo(() => {
+    const t = useMemo(() => {
       const base = i18n.createTranslator(
         ctx.locale as Locale,
         ns as keyof Schemas & string,
         { [ns]: catalog } as LoadedNamespaces<Schemas>,
         undefined,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        { prefix, timeZone: ctx.timeZone, fallbackMessages: ctx.fallbacks } as any,
+        {
+          prefix,
+          timeZone: ctx.timeZone,
+          fallbackMessages: fallbacks ?? ctx.fallbacks,
+          snapshot: isolated || !catalog,
+          overrides: ctx.layers?.map((layer) => layer[ns]).filter(Boolean),
+        } as any,
       );
       return attachRich(
         base as unknown as Translator<MessageTree>,
@@ -639,48 +760,64 @@ export function createReactI18n<Locale extends string, Schemas extends Record<st
         { formats: i18n.formats, formatsKey: i18n.formatsKey, timeZone: ctx.timeZone },
         i18n,
       );
-    }, [ctx.locale, catalog, ctx.fallbacks, ctx.timeZone, ns, prefix]);
+    }, [ctx.locale, snapshot, ctx.layers, ctx.fallbacks, ctx.timeZone, ns, prefix]);
+    return { t, isReady: Boolean(catalog), error, retry, store: ctx.store };
+  }
+
+  function useSuspenseTranslations(namespace?: string, prefix?: string): RichTranslator<any> {
+    const ns = namespace ?? "default";
+    const { t, isReady, error, store } = useTranslationState(ns, prefix);
+    if (error) throw error;
+    if (!isReady) throw store.ensure(ns);
+    return t;
   }
 
   function useI18n(): "default" extends keyof Schemas
-    ? LocaleControls<Locale> & {
-        readonly t: RichTranslator<Schemas["default"]>;
-        readonly isReady: boolean;
-      }
+    ? LocaleControls<Locale> &
+        NamespaceStatus & {
+          readonly t: RichTranslator<Schemas["default"]>;
+        }
     : never;
   function useI18n<NS extends keyof Schemas & string>(
     namespace: NS,
-  ): LocaleControls<Locale> & {
-    readonly t: RichTranslator<Schemas[NS]>;
-    readonly isReady: boolean;
-  };
+  ): LocaleControls<Locale> &
+    NamespaceStatus & {
+      readonly t: RichTranslator<Schemas[NS]>;
+    };
   function useI18n<NS extends keyof Schemas & string, Prefix extends MessagePrefix<Schemas[NS]>>(
     namespace: NS,
     prefix: Prefix,
-  ): LocaleControls<Locale> & {
-    readonly t: RichTranslator<LookupSubtree<Schemas[NS], Prefix>>;
-    readonly isReady: boolean;
-  };
+  ): LocaleControls<Locale> &
+    NamespaceStatus & {
+      readonly t: RichTranslator<LookupSubtree<Schemas[NS], Prefix>>;
+    };
   function useI18n(
     namespace?: string,
     prefix?: string,
-  ): LocaleControls<Locale> & {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    readonly t: RichTranslator<any>;
-    readonly isReady: boolean;
-  } {
-    const ctx = useInternalI18n();
+  ): LocaleControls<Locale> &
+    NamespaceStatus & {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      readonly t: RichTranslator<any>;
+    } {
     const controls = useLocale();
-    const ns = namespace ?? "default";
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const t = useTranslations(ns as any, prefix as any);
-    const isReady = Boolean(ctx.overrides?.[ns] ?? ctx.store.read(ns));
-    return useMemo(() => ({ ...controls, t, isReady }), [controls, isReady, t]);
+    const { t, isReady, error, retry } = useTranslationState(namespace ?? "default", prefix);
+    return useMemo(
+      () => ({
+        ...controls,
+        t,
+        isReady,
+        error,
+        retry,
+        isLoading: controls.isLoading || (!isReady && !error),
+      }),
+      [controls, isReady, t, error, retry],
+    );
   }
 
   function NamespaceProvider<NS extends keyof Schemas & string>({
     namespace,
     locale,
+    overrides,
     messages,
     fallbackMessages,
     children,
@@ -688,6 +825,7 @@ export function createReactI18n<Locale extends string, Schemas extends Record<st
     namespace: NS;
     locale?: Locale;
     messages?: MessageTree;
+    overrides?: CatalogOverrides<Schemas[NS]>;
     fallbackMessages?: I18nPayload<Locale, Schemas>["fallbackMessages"];
     children: ReactNode;
   }) {
@@ -695,6 +833,7 @@ export function createReactI18n<Locale extends string, Schemas extends Record<st
       namespace,
       locale,
       messages,
+      overrides: overrides as MessageTree | undefined,
       fallbackMessages,
       children,
     });
@@ -705,6 +844,7 @@ export function createReactI18n<Locale extends string, Schemas extends Record<st
     NamespaceProvider,
     useLocale,
     useTranslations,
+    useSuspenseTranslations: useSuspenseTranslations as typeof useTranslations,
     useI18n,
   };
 }

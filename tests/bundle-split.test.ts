@@ -47,8 +47,12 @@ describe("production Vite chunk splitting & bundle size verification", () => {
   test("browser consumers stay within gzip budgets including shared chunks and ICU", async () => {
     const dir = await mkdtemp(join(rootDir, ".bundle-test-"));
     const cases = [
-      ["core", "createI18n", 14_000],
-      ["index", "createI18n, createReactI18n", 16_000],
+      // v1 includes request cancellation, cache policy, subscriptions and native formatters.
+      ["core", "createI18n", 15_000],
+      ["index", "createI18n, createReactI18n", 18_000],
+      ["format", "createIntlFormatters", 2_000],
+      ["testing", "pseudoLocalize", 11_500],
+      ["loader", "httpLoader", 1_000],
       ["server", "resolveRequestLocale", 2_000],
       ["audit", "assertCatalogsMatch", 13_000],
     ] as const;
@@ -75,7 +79,15 @@ describe("production Vite chunk splitting & bundle size verification", () => {
   });
 
   test("built ESM entrypoints and declarations are available", async () => {
-    const entries = ["index.js", "core.js", "server.js", "audit.js"] as const;
+    const entries = [
+      "index.js",
+      "core.js",
+      "server.js",
+      "audit.js",
+      "format.js",
+      "loader.js",
+      "testing.js",
+    ] as const;
     for (const file of entries) {
       const dtsPath = join(libraryDistDir, file.replace(/\.js$/, ".d.ts"));
       expect(await Bun.file(dtsPath).exists()).toBe(true);

@@ -3,6 +3,10 @@ import type { I18nInstance } from "./core";
 import type { MessageTree } from "./types";
 
 export type CatalogAuditIssueKind =
+  | "key_collision"
+  | "empty_message"
+  | "missing_plural_value"
+  | "extra_plural_value"
   | "missing_key"
   | "extra_key"
   | "invalid_icu"
@@ -22,7 +26,30 @@ export interface CatalogAuditIssue {
   readonly detail: string;
 }
 
+export interface AuditOptions {
+  /** Maximum concurrent catalog loads. */
+  concurrency?: number;
+  /** Suppress untranslated warnings for known brand names and other shared strings. */
+  ignoreUntranslated?: (locale: string, namespace: string, key: string) => boolean;
+}
+export interface CatalogCoverage {
+  locale: string;
+  namespace: string;
+  total: number;
+  missing: number;
+  empty: number;
+  unchanged: number;
+  translated: number;
+}
+
 export interface CatalogAuditReport {
+  readonly coverage: readonly CatalogCoverage[];
+  readonly warnings: readonly {
+    locale: string;
+    namespace: string;
+    key: string;
+    kind: "unchanged";
+  }[];
   readonly ok: boolean;
   readonly checkedLocales: readonly string[];
   readonly checkedNamespaces: readonly string[];
@@ -39,30 +66,57 @@ const PARAM_KINDS = {
   5: "select",
   6: "plural",
 } as const;
-type AstParamKind = (typeof PARAM_KINDS)[keyof typeof PARAM_KINDS];
+type AstParamKind = "ordinal" | (typeof PARAM_KINDS)[keyof typeof PARAM_KINDS];
 
 interface ParsedMessageSignature {
   readonly params: Map<string, AstParamKind>;
   readonly tags: Set<string>;
+  readonly exacts: Map<string, Set<string>>;
   readonly selects: Map<string, Set<string>>;
 }
 
-function flattenCatalog(tree: MessageTree, prefix = "", out = new Map<string, string>()) {
-  for (const [key, value] of Object.entries(tree)) {
-    const fullKey = prefix ? `${prefix}.${key}` : key;
-    if (typeof value === "string") {
-      out.set(fullKey, value);
-    } else if (value && typeof value === "object") {
-      flattenCatalog(value, fullKey, out);
+export function flattenCatalog(tree: MessageTree, collision?: (key: string) => void) {
+  const out = new Map<string, string>();
+  function visit(node: MessageTree, prefix: string) {
+    for (const [key, value] of Object.entries(node)) {
+      const path = prefix ? prefix + "." + key : key;
+      if (typeof value === "string") {
+        if (out.has(path)) collision?.(path);
+        out.set(path, value);
+      } else if (value && typeof value === "object") visit(value, path);
     }
   }
+  visit(tree, "");
   return out;
+}
+
+function inspectKeys(
+  tree: MessageTree,
+  locale: string,
+  namespace: string,
+  issues: CatalogAuditIssue[],
+) {
+  const flat = flattenCatalog(tree, (key) =>
+    issues.push({
+      locale,
+      namespace,
+      key,
+      kind: "key_collision",
+      detail: "Multiple messages resolve to " + key,
+    }),
+  );
+  for (const [key, text] of flat) {
+    if (!text.trim())
+      issues.push({ locale, namespace, key, kind: "empty_message", detail: "Empty message" });
+  }
+  return flat;
 }
 
 function isCompatibleParamKind(base: AstParamKind, target: AstParamKind): boolean {
   if (base === target) return true;
   // Languages without plural inflection (e.g. zh/ja) may express a base `plural` using `{count, number}` or `{count}`.
-  if (base === "plural" && (target === "number" || target === "argument")) return true;
+  if ((base === "plural" || base === "ordinal") && (target === "number" || target === "argument"))
+    return true;
   if (base === "number" && target === "plural") return true;
   return false;
 }
@@ -76,7 +130,13 @@ function walkAst(nodes: ReturnType<IntlMessageFormat["getAst"]>, sig: ParsedMess
     }
     if (node.type === 0 || !("value" in node)) continue;
 
-    const kind = PARAM_KINDS[node.type];
+    const kind =
+      node.type === 6 && node.pluralType === "ordinal" ? "ordinal" : PARAM_KINDS[node.type];
+    if (node.type === 6) {
+      const values = sig.exacts.get(node.value) ?? new Set<string>();
+      for (const key of Object.keys(node.options)) if (key.startsWith("=")) values.add(key);
+      sig.exacts.set(node.value, values);
+    }
     const prev = sig.params.get(node.value);
     if (!prev || prev === "argument") sig.params.set(node.value, kind);
 
@@ -97,7 +157,12 @@ function inspectIcuMessage(
 ): { ok: true; sig: ParsedMessageSignature } | { ok: false; error: string } {
   try {
     const imf = new IntlMessageFormat(template, locale, undefined, { ignoreTag: false });
-    const sig: ParsedMessageSignature = { params: new Map(), tags: new Set(), selects: new Map() };
+    const sig: ParsedMessageSignature = {
+      params: new Map(),
+      exacts: new Map(),
+      tags: new Set(),
+      selects: new Map(),
+    };
     walkAst(imf.getAst(), sig);
     return { ok: true, sig };
   } catch (err) {
@@ -117,31 +182,79 @@ function inspectIcuMessage(
 export async function auditCatalogs<
   Locale extends string,
   Schemas extends Record<string, MessageTree>,
->(i18n: I18nInstance<Locale, Schemas>): Promise<CatalogAuditReport> {
-  const issues: CatalogAuditIssue[] = [];
+>(i18n: I18nInstance<Locale, Schemas>, options: AuditOptions = {}): Promise<CatalogAuditReport> {
+  const concurrency = options.concurrency ?? 4;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+    throw new RangeError("Invalid concurrency");
+  const results: {
+    issues: CatalogAuditIssue[];
+    coverage: CatalogCoverage;
+    warnings: CatalogAuditReport["warnings"];
+  }[] = [];
   let totalKeys = 0;
-
-  const basePayload = await i18n.load(i18n.defaultLocale, i18n.namespaceNames);
-
   for (const namespace of i18n.namespaceNames) {
-    const baseTree = basePayload.messages[namespace];
-    if (!baseTree) continue;
-    const base = inspectBase(baseTree, i18n.defaultLocale, namespace, issues);
-    totalKeys += base.baseFlat.size;
-    for (const locale of i18n.locales) {
-      if (locale === i18n.defaultLocale) continue;
-      const payload = await i18n.load(locale, [namespace]);
-      const targetTree = payload.messages[namespace];
-      if (targetTree) compareTarget(base, targetTree, locale, issues);
+    const load = async (locale: Locale) => {
+      const tree = (await i18n.load(locale, [namespace])).messages[namespace];
+      if (!tree) throw new Error(`Missing ${locale}/${namespace} catalog`);
+      return tree;
+    };
+    const baseTree = await load(i18n.defaultLocale);
+    const baseIssues: CatalogAuditIssue[] = [];
+    const base = inspectBase(baseTree, i18n.defaultLocale, namespace, baseIssues);
+    const total = base.baseFlat.size;
+    totalKeys += total;
+    const start = results.length;
+    let next = 0;
+    async function worker() {
+      while (next < i18n.locales.length) {
+        const index = next++;
+        const locale = i18n.locales[index]!;
+        const original = locale === i18n.defaultLocale;
+        const issues = original ? baseIssues : [];
+        const flat = original
+          ? base.baseFlat
+          : compareTarget(base, await load(locale), locale, issues);
+        const warnings: Array<CatalogAuditReport["warnings"][number]> = [];
+        let missing = 0,
+          empty = 0;
+        for (const [key, source] of base.baseFlat) {
+          const text = flat.get(key);
+          if (text === undefined) missing++;
+          else if (!text.trim()) empty++;
+          else if (
+            !original &&
+            source === text &&
+            !options.ignoreUntranslated?.(locale, namespace, key)
+          )
+            warnings.push({ locale, namespace, key, kind: "unchanged" });
+        }
+        const unchanged = warnings.length;
+        results[start + index] = {
+          issues,
+          warnings,
+          coverage: {
+            locale,
+            namespace,
+            total,
+            missing,
+            empty,
+            unchanged,
+            translated: total - missing - empty - unchanged,
+          },
+        };
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(concurrency, i18n.locales.length) }, worker));
   }
-
+  const issues = results.flatMap((r) => r.issues);
   return {
     ok: issues.length === 0,
     checkedLocales: i18n.locales,
     checkedNamespaces: i18n.namespaceNames,
     totalKeys,
     issues,
+    warnings: results.flatMap((r) => r.warnings),
+    coverage: results.map((r) => r.coverage),
   };
 }
 
@@ -168,7 +281,7 @@ function inspectBase(
   namespace: string,
   issues: CatalogAuditIssue[],
 ) {
-  const baseFlat = flattenCatalog(baseTree);
+  const baseFlat = inspectKeys(baseTree, baseLocale, namespace, issues);
   const baseSignatures = new Map<string, ParsedMessageSignature>();
 
   for (const [key, baseTemplate] of baseFlat) {
@@ -196,7 +309,7 @@ function compareTarget(
   issues: CatalogAuditIssue[],
 ) {
   const { baseFlat, baseSignatures, baseLocale, namespace } = base;
-  const targetFlat = flattenCatalog(targetTree);
+  const targetFlat = inspectKeys(targetTree, targetLocale, namespace, issues);
   function report(key: string, kind: CatalogAuditIssueKind, detail: string) {
     issues.push({ locale: targetLocale, namespace, key, kind, detail });
   }
@@ -239,6 +352,16 @@ function compareTarget(
           `Unexpected ICU argument "{${param}}" not in base locale "${baseLocale}"`,
         );
       }
+    }
+
+    for (const [param, expected] of baseSig.exacts) {
+      const actual = target.exacts.get(param) ?? new Set<string>();
+      for (const option of expected)
+        if (!actual.has(option))
+          report(key, "missing_plural_value", `Missing ${option} for {${param}}`);
+      for (const option of actual)
+        if (!expected.has(option))
+          report(key, "extra_plural_value", `Unexpected ${option} for {${param}}`);
     }
 
     for (const [param, expected] of baseSig.selects) {
@@ -284,6 +407,7 @@ function compareTarget(
       report(key, "extra_key", `Extra key "${key}" not present in base locale "${baseLocale}"`);
     }
   }
+  return targetFlat;
 }
 
 function formatIssues(issues: readonly CatalogAuditIssue[], includeNamespace: boolean) {
@@ -322,8 +446,8 @@ export function assertMessageCatalogParity(
 export async function assertCatalogsMatch<
   Locale extends string,
   Schemas extends Record<string, MessageTree>,
->(i18n: I18nInstance<Locale, Schemas>): Promise<CatalogAuditReport> {
-  const report = await auditCatalogs(i18n);
+>(i18n: I18nInstance<Locale, Schemas>, options?: AuditOptions): Promise<CatalogAuditReport> {
+  const report = await auditCatalogs(i18n, options);
   if (!report.ok) {
     const formatted = formatIssues(report.issues, true);
     throw new Error(
