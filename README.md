@@ -188,6 +188,15 @@ const initialLocale = await detectClientLocaleAsync(i18n, { storageAdapter });
 
 Use Node 22.18+ and Bun 1.4.5 for the build. Run `bun run check` to check types, build the library and playground, verify browser bundle budgets, and test a consumer against the emitted declarations and ESM entrypoints. Run `bun run bench` for local throughput measurements.
 
+### Releasing a version
+
+1. Commit features, fixes, and refactors separately from the version bump. Keep the `version` in `package.json` unchanged during development. Push the changes to `main` and wait for CI to pass.
+2. From a clean, up-to-date `main`, run `bun run release minor` for a minor release. The [release script](./scripts/release.mjs) also accepts `patch`, `major`, or an explicit version such as `0.3.1`.
+3. The script runs `bun run check`, updates `package.json`, creates a dedicated `chore: release vX.Y.Z` commit, tags that commit as `vX.Y.Z`, and pushes both `main` and the tag to `origin`.
+4. The tag triggers the [Publish workflow](./.github/workflows/publish.yml). Verify that the workflow passes, the GitHub Release exists, and the published npm package installs successfully.
+
+Keep published tags on their original release commits so they match npm provenance. Ship corrections in a new version.
+
 ## 7. Examples
 
 - [`examples/react`](./examples/react) — Vite + React 19 SPA (`detectClientLocale`, lazy per-locale & per-namespace chunks, ICU `plural` / `select` / `selectordinal` / currency / date / nested rich tags, RTL).
