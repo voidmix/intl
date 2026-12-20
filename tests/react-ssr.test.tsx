@@ -819,6 +819,84 @@ describe("React 19 SSR & interactive multi-language switching", () => {
       expect(container.querySelector('[data-testid="text"]')?.textContent).toBe("Hello");
     });
 
+    test("a storage event changes the active language without echoing or replaying stale writes", async () => {
+      const initial = await i18n.load("en", ["common"]);
+      await i18n.load("zh", ["common"]);
+      const commits: AppLocale[] = [];
+      await render(
+        <I18nProvider
+          i18n={i18n}
+          initialLocale="en"
+          initialMessages={initial.messages}
+          storageKey="language"
+          storage="both"
+          onLocaleChange={(next) => commits.push(next)}
+        >
+          <DemoPage />
+        </I18nProvider>,
+      );
+      async function receive(newValue: string, storageArea = win.localStorage) {
+        await act(async () => {
+          win.dispatchEvent(new win.StorageEvent("storage", {
+            key: "language", newValue, storageArea,
+          }));
+        });
+      }
+      win.localStorage.setItem("language", "zh");
+      await receive("zh");
+      expect(win.document.documentElement.lang).toBe("zh");
+      expect(win.document.cookie).toBe("");
+      expect(commits).toEqual([]);
+
+      await receive("en");
+      win.sessionStorage.setItem("language", "en");
+      await receive("en", win.sessionStorage);
+      expect(win.document.documentElement.lang).toBe("zh");
+      expect(win.localStorage.getItem("language")).toBe("zh");
+      expect(commits).toEqual([]);
+      await click("to-ar");
+      expect(commits).toEqual(["ar"]);
+    });
+
+    test("cookie reconciliation is opt-in and follows hydration and history restores", async () => {
+      const initial = await i18n.load("en", ["common"]);
+      await Promise.all([i18n.load("zh", ["common"]), i18n.load("ar", ["common"])]);
+      const commits: AppLocale[] = [];
+      const show = (reconcileCookie: boolean) => render(
+        <I18nProvider
+          i18n={i18n}
+          initialLocale="en"
+          initialMessages={initial.messages}
+          storage="cookie"
+          storageKey="language"
+          reconcileCookie={reconcileCookie}
+          onLocaleChange={(next) => commits.push(next)}
+        >
+          <DemoPage />
+        </I18nProvider>,
+      );
+      win.document.cookie = "language=zh";
+      await show(false);
+      expect(win.document.documentElement.lang).toBe("en");
+      await show(true);
+      expect(win.document.documentElement.lang).toBe("zh");
+
+      win.document.cookie = "language=ar-EG";
+      const restore = () => act(async () => {
+        win.dispatchEvent(Object.assign(new win.Event("pageshow"), { persisted: true }));
+      });
+      await restore();
+      expect(win.document.documentElement.lang).toBe("ar");
+      expect(win.document.documentElement.dir).toBe("rtl");
+      expect(win.document.cookie).toContain("language=ar-EG");
+      expect(win.localStorage.getItem("language")).toBeNull();
+      expect(commits).toEqual([]);
+      await show(false);
+      win.document.cookie = "language=en";
+      await restore();
+      expect(win.document.documentElement.lang).toBe("ar");
+    });
+
     test("uses custom storageAdapter and never rolls back locale when onLocaleChange rejects", async () => {
       const written: string[] = [];
       const initial = await i18n.load("en", ["common"]);

@@ -126,6 +126,15 @@ function attachRich<Catalog extends MessageTree>(
   return rich;
 }
 
+function readBrowserCookie<Locale extends string>(locales: readonly Locale[], storageKey: string) {
+  try {
+    return parseLocaleCookie(document.cookie, { locales, storageKey });
+  } catch {
+    // Some browsers and WebViews restrict access to document.cookie.
+    return undefined;
+  }
+}
+
 /**
  * Detects the best initial locale on the client (SPA / Tauri Desktop / Browser).
  * Priority: localStorage -> document.cookie -> navigator.languages -> navigator.language -> defaultLocale.
@@ -165,16 +174,9 @@ export function detectClientLocale<
     }
   }
 
-  if ((storage === "cookie" || storage === "both") && typeof document !== "undefined") {
-    try {
-      const matched = parseLocaleCookie(document.cookie, {
-        locales: i18n.locales,
-        storageKey,
-      });
-      if (matched) return matched;
-    } catch {
-      // Ignore restricted cookie environments.
-    }
+  if (storage === "cookie" || storage === "both") {
+    const matched = readBrowserCookie(i18n.locales, storageKey);
+    if (matched) return matched;
   }
 
   if (typeof navigator !== "undefined") {
@@ -249,13 +251,6 @@ async function persistLocale(
     return;
   }
   if (typeof window === "undefined" || storage === "none") return;
-  if (storage === "localStorage" || storage === "both") {
-    try {
-      window.localStorage.setItem(storageKey, locale);
-    } catch {
-      // Ignore restricted storage environments.
-    }
-  }
   if ((storage === "cookie" || storage === "both") && typeof document !== "undefined") {
     try {
       const secure = cookieOptions?.secure ?? window.location.protocol === "https:";
@@ -266,6 +261,17 @@ async function persistLocale(
       });
     } catch {
       // Ignore restricted cookie environments.
+    }
+  }
+  if (storage === "localStorage" || storage === "both") {
+    try {
+      // Write the cookie first. A previous cookie may have expired while the
+      // same localStorage value survived, in which case setItem alone is silent.
+      const local = window.localStorage;
+      if (storage === "both" && local.getItem(storageKey) === locale) local.removeItem(storageKey);
+      local.setItem(storageKey, locale);
+    } catch {
+      // Ignore restricted storage environments.
     }
   }
 }
@@ -409,8 +415,10 @@ export interface I18nProviderProps<
   syncDocument?: boolean;
   /** Listen to cross-tab `localStorage` changes. Defaults to `true`. */
   syncTabs?: boolean;
+  /** Recheck the locale cookie after hydration and on history restores. Defaults to false. */
+  reconcileCookie?: boolean;
   /**
-   * Optional callback fired after the active locale commits and persists.
+   * Called after a local choice commits and persists. External updates do not fire it.
    * Failures in this callback never roll back the committed locale.
    */
   onLocaleChange?: (locale: Locale) => unknown;
@@ -430,6 +438,7 @@ export function I18nProvider<Locale extends string, Schemas extends Record<strin
   cookieOptions,
   syncDocument = true,
   syncTabs = true,
+  reconcileCookie = false,
   onLocaleChange,
   children,
 }: I18nProviderProps<Locale, Schemas>) {
@@ -556,11 +565,35 @@ export function I18nProvider<Locale extends string, Schemas extends Record<strin
     if (storage !== "localStorage" && storage !== "both") return;
     const onStorage = (event: StorageEvent) => {
       if (event.key !== storageKey || !event.newValue) return;
-      void setLocale(event.newValue).catch(() => undefined);
+      // Ignore session storage and older events queued while the tab was suspended.
+      if (event.storageArea) {
+        try {
+          if (event.storageArea !== window.localStorage) return;
+          if (event.storageArea.getItem(storageKey) !== event.newValue) return;
+        } catch {
+          return;
+        }
+      }
+      void switchLocale(event.newValue, true).catch(() => undefined);
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [setLocale, storage, storageAdapter, storageKey, syncTabs]);
+  }, [switchLocale, storage, storageAdapter, storageKey, syncTabs]);
+
+  useEffect(() => {
+    if (!reconcileCookie || storageAdapter || typeof window === "undefined") return;
+    if (storage !== "cookie" && storage !== "both") return;
+    const refresh = () => {
+      const locale = readBrowserCookie(i18n.locales, storageKey);
+      if (locale) void switchLocale(locale, true).catch(() => undefined);
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) refresh();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    refresh();
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [i18n, reconcileCookie, storage, storageAdapter, storageKey, switchLocale]);
 
   const fallbacks = seedFallbacks;
   const stateValue = useMemo<InternalStateValue>(

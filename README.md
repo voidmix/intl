@@ -157,6 +157,7 @@ test("all locale catalogs have valid ICU syntax and matching keys, args, and tag
 - `t.resolve(key)` returns the source locale and template. Plain and rich translations use that locale's ICU rules. `t.raw(key)` still returns just the template.
 - Set `loadRetries: 1` for one additional loader attempt. The default is zero. Concurrent calls share attempts. `onLoadError(error, { locale, namespace, attempts })` runs after the final failure. Explicit `load` and `setLocale` calls reject on failure, so catch them in event handlers. Background preloads and automatic namespace loads report failures without an unhandled rejection.
 - The URL extractor must return a configured locale, matched case-insensitively. For example, `/en-US/about` will negotiate via cookie and headers if only `en` is configured. Cookie and header matching still supports regional variants.
+- Malformed saved tags such as `en-US%` are ignored. Explicitly configured custom identifiers still match. In `Accept-Language`, a weighted wildcard can select a language outside the explicitly weighted ranges. A bare wildcard leaves the choice to the application default.
 - The audit now checks named `select` branches. Plural categories may vary by language.
 
 For SSR, pass the loader payload to React. Each provider keeps its overrides local. Shared loaders should return application-wide catalogs. Use request-local providers or separate instances for tenant-specific content. Use `prime` only to explicitly populate the instance cache.
@@ -178,6 +179,20 @@ For SSR, pass the loader payload to React. Each provider keeps its overrides loc
   </NamespaceProvider>
 </I18nProvider>
 ```
+
+### Keeping browser tabs in sync
+
+For a cookie-based SSR page, render the request locale first and enable `reconcileCookie` to catch a cookie change made while JavaScript was loading or while the page was in the back-forward cache. This option defaults to `false`. Leave it disabled for URL-selected languages. It applies to `storage="cookie"` and `storage="both"` with browser persistence.
+
+```tsx
+<I18nProvider i18n={i18n} initialLocale={requestLocale} storage="both" reconcileCookie>
+  <Account />
+</I18nProvider>
+```
+
+With `storage="both"` or `storage="localStorage"`, the provider listens for the latest local storage value across tabs. Pass `syncTabs={false}` to opt out. An incoming change updates the view without writing back or invoking `onLocaleChange`. Only a local selection triggers that callback.
+
+### Custom storage
 
 Use `detectClientLocaleAsync` for asynchronous storage such as React Native AsyncStorage. Pass the same adapter to `I18nProvider`. Writes run in commit order. Synchronous adapters also work with `detectClientLocale`.
 

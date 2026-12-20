@@ -37,11 +37,12 @@ export function parseLocaleCookie<Locale extends string>(
     if (name !== key) continue;
     const raw = part.slice(eqIndex + 1).trim();
     if (!raw) continue;
-    let decoded = raw;
+    let decoded: string;
     try {
       decoded = decodeURIComponent(raw);
     } catch {
-      // Keep raw token on malformed percent-encoding.
+      // A damaged preference must not hide a valid cookie or language header.
+      continue;
     }
     const matched = matchLocale(decoded, options.locales);
     if (matched) return matched;
@@ -77,13 +78,25 @@ export function parseAcceptLanguage<Locale extends string>(
     const name = locale.toLowerCase();
     let best: (typeof ranges)[number] | undefined;
     for (const range of ranges) {
-      if (range.tag !== "*" && name !== range.tag && !name.startsWith(range.tag + "-")) continue;
-      if (!best || best.tag === "*" || range.tag.length > best.tag.length) best = range;
+      if (range.tag === "*" || (name !== range.tag && !name.startsWith(range.tag + "-"))) continue;
+      if (!best || range.tag.length > best.tag.length) best = range;
     }
     return best;
   });
+  // A wildcard may select a remaining locale, never one already covered by
+  // a range or regional fallback. A bare wildcard gives no preference hint.
+  let wildcard: Locale | undefined;
+  if (ranges.some(({ tag, q }) => tag === "*" && q > 0)) {
+    const mentioned = new Set(ranges.map(({ tag }) => matchLocale(tag, locales)));
+    const remaining = locales.filter((locale, i) => !preferences[i] && !mentioned.has(locale));
+    if (remaining.length < locales.length) wildcard = remaining[0];
+  }
   for (const { tag, q } of ranges.sort((a, b) => b.q - a.q)) {
-    if (!q || tag === "*") continue;
+    if (!q) continue;
+    if (tag === "*") {
+      if (wildcard) return wildcard;
+      continue;
+    }
     const matched = matchLocale(
       tag,
       locales.filter((_, index) => {

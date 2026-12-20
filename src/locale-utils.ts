@@ -47,13 +47,28 @@ export function matchLocale<Locale extends string>(
   const exact = locales.find((locale) => locale.toLowerCase() === cleaned);
   if (exact) return exact;
 
-  const base = cleaned.split("-")[0]!;
+  const parts = cleaned.split("-");
+  const base = parts[0]!;
   const candidates = locales.filter((l) => l.toLowerCase().split("-")[0] === base);
-  if (candidates.length < 2) return candidates[0];
+  if (!candidates.length) return undefined;
+
+  // Custom identifiers are allowed on an exact match. Do not turn a damaged
+  // saved value such as "en-US%" into a preference just because it starts with en.
+  let requested: Intl.Locale | undefined;
+  if (typeof Intl !== "undefined" && typeof Intl.Locale === "function") {
+    try {
+      requested = new Intl.Locale(cleaned);
+    } catch {
+      return undefined;
+    }
+  } else if (!/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/.test(cleaned)) {
+    return undefined;
+  }
+
+  if (candidates.length === 1) return candidates[0];
 
   // Preserve explicit subtags, then use likely scripts for regional variants.
   // Non-standard app locales and runtimes without Intl.Locale still work.
-  const parts = cleaned.split("-");
   while (parts.length > 2) {
     parts.pop();
     const prefix = parts.join("-");
@@ -61,8 +76,8 @@ export function matchLocale<Locale extends string>(
     if (parent) return parent;
   }
   const generic = candidates.find((l) => l.toLowerCase() === base);
+  if (!requested) return generic ?? candidates[0];
   try {
-    const requested = new Intl.Locale(cleaned);
     const script = requested.maximize().script;
     let sameScript: Locale | undefined;
     for (const candidate of candidates) {
